@@ -1,0 +1,24 @@
+Command: node tests/targeted-features.cjs
+Exit code: 0
+PASS Media URL helper rejects empty and executable links
+PASS Trailer URLs accept external HTTPS video pages
+PASS Saved poster URL renders an image
+PASS Broken poster falls back to existing artwork
+PASS Legacy movie with no poster renders safely
+PASS Show edit loads existing time
+PASS Show edit preserves stored end time
+PASS Show overlap check excludes the edited show
+PASS Show save retains database ID and edited price
+PASS Hall edit preloads existing values
+PASS Hall save retains database ID
+PASS Ticket Edit enabled during server-provided window
+PASS Ticket edits call update with original ID
+PASS Expired ticket Edit disabled
+PASS Expired ticket still offers Delete
+PASS Direct watch URL does not initially mount player
+PASS Unpurchased movie displays shared checkout, not player
+PASS Player mounts only after refreshed backend entitlement
+PASS Reopening purchased movie checks API without repurchasing
+PASS Pending receipt offers no playback or duplicate checkout
+PASS Guest cannot mount player
+21 targeted component checks passed (doubles, not browser/SQL tests).

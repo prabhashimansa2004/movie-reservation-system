@@ -1,0 +1,17 @@
+Verification results — 2026-09-20
+
+PASS frontend: node node_modules/typescript/bin/tsc --noEmit (exit 0)
+PASS frontend: node tests/frontend-persistence.cjs (16 API-double checks, exit 0)
+PASS Java syntax: JavacTask parsed 93 source files; syntax errors: 0.
+  This does not type-check Spring/JDBC dependencies or compile the backend.
+PASS Python syntax: python3 -m py_compile verification/api_smoke.py
+PASS active browser-storage scan: 0 calls in frontend/src and backend/src/main/java.
+ARCHIVED browser-storage scan: 8 localStorage calls in 3 reference .txt files.
+
+NOT RUN: live SQL Server / backend endpoints / browser end-to-end / restart persistence.
+NOT RUN: verification/api_smoke.py against a live API.
+BLOCKED Maven: unavailable parent/dependency cache; Maven Central network timeout.
+BLOCKED Vite: platform-native binding mismatch in uploaded Windows dependencies.
+
+Install dependencies locally and run the exact commands in README-REPAIRED.md.
+Do not interpret API-double tests or syntax parsing as proof of live database persistence.

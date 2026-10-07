@@ -1,0 +1,187 @@
+import React from 'react';
+import {
+  Film,
+  Ticket,
+  Tv,
+  History,
+  Heart,
+  Sliders,
+  User,
+  ShieldCheck,
+  Building2,
+  Calendar,
+  Layers,
+  FileCheck2,
+  BarChart3,
+  LogOut,
+  Users,
+  Clock,
+  Sparkles
+} from 'lucide-react';
+
+export function SidebarNav({
+  user = { role: 'CUSTOMER', name: 'John Doe', email: 'john@example.com' },
+  activePath = '/',
+  onNavigate,
+  onLogout
+}) {
+  const role = user?.role || 'CUSTOMER';
+
+  // Navigation Items Hierarchy
+  const getNavItems = () => {
+    switch (role) {
+      case 'THEATRE_MANAGER':
+        return [
+          {
+            section: 'SUPER ADMIN ANALYTICS',
+            items: [
+              { path: '/admin/overview', label: 'System Overview & Revenue', icon: BarChart3, badge: 'Super Admin' },
+              { path: '/admin/reports', label: 'Financial & Occupancy Reports', icon: Layers }
+            ]
+          },
+          {
+            section: 'TICKETING & VERIFICATIONS',
+            items: [
+              { path: '/admin/slips', label: 'Bank Slip Approval Queue', icon: FileCheck2, badge: '3 Pending' },
+              { path: '/admin/verify-tickets', label: 'Counter Ticket & QR Check', icon: Ticket }
+            ]
+          },
+          {
+            section: 'OPERATIONS & SCHEDULING',
+            items: [
+              { path: '/admin/scheduling', label: 'Showtime Scheduling', icon: Calendar },
+              { path: '/admin/halls', label: 'Manage Seat Layouts & Halls', icon: Building2 }
+            ]
+          }
+        ];
+
+      case 'TICKET_STAFF':
+        return [
+          {
+            section: 'TICKET COUNTER DESK',
+            items: [
+              { path: '/admin/verify-tickets', label: 'Verify Customer Tickets', icon: Ticket },
+              { path: '/admin/slips', label: 'Bank Slip Approval Queue', icon: FileCheck2, badge: 'Live Queue' },
+              { path: '/admin/counter-issue', label: 'Issue Counter Tickets', icon: Film }
+            ]
+          }
+        ];
+
+      case 'OPS_STAFF':
+        return [
+          {
+            section: 'OPERATIONS DISPATCH',
+            items: [
+              { path: '/admin/scheduling', label: 'Showtime Scheduling', icon: Calendar },
+              { path: '/admin/halls', label: 'Hall & Seat Configuration', icon: Building2 },
+              { path: '/admin/status', label: 'Live Seat Status Monitor', icon: Clock }
+            ]
+          }
+        ];
+
+      case 'CUSTOMER':
+      default:
+        return [
+          {
+            section: 'CUSTOMER PORTAL',
+            items: [
+              { path: '/dashboard/bookings', label: 'My Ticket Reservations', icon: Ticket },
+              { path: '/dashboard/watchlist', label: 'My Watchlist', icon: Heart },
+              { path: '/dashboard/history', label: 'Watch & Stream History', icon: History },
+              { path: '/dashboard/genres', label: 'Genre Preferences', icon: Sliders },
+              { path: '/dashboard/profile', label: 'Account & Security', icon: User }
+            ]
+          }
+        ];
+    }
+  };
+
+  const navSections = getNavItems();
+
+  const getRoleBadge = () => {
+    switch (role) {
+      case 'THEATRE_MANAGER':
+        return { label: 'THEATRE MANAGER', color: 'bg-purple-500/20 text-purple-300 border-purple-500/30' };
+      case 'TICKET_STAFF':
+        return { label: 'TICKET COUNTER STAFF', color: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30' };
+      case 'OPS_STAFF':
+        return { label: 'OPERATIONS STAFF', color: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' };
+      default:
+        return { label: 'VERIFIED CUSTOMER', color: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' };
+    }
+  };
+
+  const badge = getRoleBadge();
+
+  return (
+    <aside className="w-72 glass-panel border-r border-white/10 flex flex-col justify-between h-[calc(100vh-72px)] sticky top-[72px] p-4 text-slate-200 select-none">
+      {/* User Info Header */}
+      <div className="space-y-6">
+        <div className="p-3.5 rounded-xl bg-slate-900/80 border border-white/10 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-cyan-500/30 to-indigo-500/30 border border-cyan-500/40 flex items-center justify-center text-cyan-300 font-bold font-display text-lg">
+            {user?.name?.[0] || 'U'}
+          </div>
+          <div className="overflow-hidden">
+            <h4 className="font-bold text-sm text-white truncate">{user?.name || 'User Account'}</h4>
+            <span className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border inline-block mt-0.5 ${badge.color}`}>
+              {badge.label}
+            </span>
+          </div>
+        </div>
+
+        {/* Dynamic Nav Items */}
+        <div className="space-y-5">
+          {navSections.map((section, idx) => (
+            <div key={idx} className="space-y-1.5">
+              <p className="text-[10px] font-bold font-mono tracking-wider text-slate-400 uppercase px-2">
+                {section.section}
+              </p>
+              <div className="space-y-1">
+                {section.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activePath === item.path;
+
+                  return (
+                    <button
+                      key={item.path}
+                      type="button"
+                      onClick={() => onNavigate && onNavigate(item.path)}
+                      className={`w-full px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all ${
+                        isActive
+                          ? 'bg-gradient-to-r from-cyan-500/25 to-indigo-600/25 text-white border border-cyan-500/40 glow-cyan font-bold'
+                          : 'text-slate-400 hover:text-white hover:bg-white/5'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Icon className={`w-4 h-4 ${isActive ? 'text-cyan-400' : 'text-slate-400'}`} />
+                        <span>{item.label}</span>
+                      </div>
+                      {item.badge && (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Logout Footer */}
+      <div className="pt-4 border-t border-white/10">
+        <button
+          type="button"
+          onClick={onLogout}
+          className="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-red-950/40 text-slate-400 hover:text-red-400 border border-white/10 hover:border-red-500/30 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+        >
+          <LogOut className="w-4 h-4" /> Sign Out of CineVerse
+        </button>
+      </div>
+    </aside>
+  );
+}
+
+export default SidebarNav;

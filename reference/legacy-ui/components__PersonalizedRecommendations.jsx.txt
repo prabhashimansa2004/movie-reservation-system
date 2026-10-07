@@ -1,0 +1,422 @@
+import React, { useState, useMemo } from 'react';
+import {
+  Sparkles,
+  History,
+  ThumbsUp,
+  Heart,
+  SlidersHorizontal,
+  RefreshCw,
+  Film,
+  Star,
+  CheckCircle2,
+  Tv,
+  X,
+  Play
+} from 'lucide-react';
+import MovieCard from './MovieCard';
+import MovieFeedbackModal from './MovieFeedbackModal';
+
+export function PersonalizedRecommendations({
+  user,
+  allMovies = [],
+  signalsHook,
+  onBookMovie,
+  onStreamMovie
+}) {
+  const [activeFilter, setActiveFilter] = useState('ALL'); // 'ALL' | 'WATCHED' | 'LIKED' | 'WATCHLIST'
+  const [selectedFeedbackMovie, setSelectedFeedbackMovie] = useState(null);
+  const [activeTrailerMovie, setActiveTrailerMovie] = useState(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const {
+    watchHistory,
+    watchlist,
+    ratingsAndReviews,
+    calculateMatchScore,
+    toggleWatchlist,
+    isInWatchlist,
+    submitRatingAndReview,
+    getMovieRating,
+    refreshRecommendations
+  } = signalsHook;
+
+  // Handle manual soft-refresh
+  const handleSoftRefresh = () => {
+    setIsRefreshing(true);
+    refreshRecommendations();
+    setTimeout(() => {
+      setIsRefreshing(false);
+    }, 600);
+  };
+
+  // Extract reference items for dynamic sub-rows
+  const lastWatched = watchHistory && watchHistory.length > 0 ? watchHistory[0] : null;
+  const highRatedReview = ratingsAndReviews?.find((r) => r.rating >= 4) || null;
+  const preferredGenres = user?.preferredGenres || ['Sci-Fi', 'Action', 'Drama'];
+
+  // Calculate categorized shelves
+  // Row 1: Because You Watched [Title]
+  const becauseWatchedMovies = useMemo(() => {
+    if (!lastWatched) return allMovies.slice(0, 4);
+    const targetGenre = (lastWatched.genre || '').toLowerCase();
+    return allMovies
+      .filter((m) => m.id !== lastWatched.movieId)
+      .map((m) => {
+        const isGenreMatch = (m.genre || '').toLowerCase().includes(targetGenre.split('/')[0].trim());
+        return {
+          ...m,
+          matchScore: calculateMatchScore(m),
+          recommendationReason: isGenreMatch
+            ? `Because you watched ${lastWatched.title}`
+            : `High completion match with ${lastWatched.title}`
+        };
+      })
+      .sort((a, b) => b.matchScore - a.matchScore)
+      .slice(0, 4);
+  }, [lastWatched, allMovies, calculateMatchScore]);
+
+  // Row 2: Based on Movies You Liked & Reviewed
+  const basedOnLikedMovies = useMemo(() => {
+    const referenceTitle = highRatedReview ? highRatedReview.movieTitle : 'Inception';
+    return allMovies
+      .filter((m) => !highRatedReview || m.id !== highRatedReview.movieId)
+      .map((m) => ({
+        ...m,
+        matchScore: calculateMatchScore(m),
+        recommendationReason: highRatedReview
+          ? `Matches your ${highRatedReview.rating}★ rating of ${highRatedReview.movieTitle}`
+          : `High praise from community & critics`
+      }))
+      .sort((a, b) => b.matchScore - a.matchScore)
+      .slice(0, 4);
+  }, [highRatedReview, allMovies, calculateMatchScore]);
+
+  // Row 3: From Your Watchlist & Genre Habits
+  const watchlistHabitMovies = useMemo(() => {
+    return allMovies
+      .map((m) => {
+        const inWl = isInWatchlist(m.id);
+        const matchesGenre = preferredGenres.some((g) =>
+          (m.genre || '').toLowerCase().includes(g.toLowerCase())
+        );
+        return {
+          ...m,
+          matchScore: calculateMatchScore(m),
+          recommendationReason: inWl
+            ? `Saved in your Watchlist`
+            : matchesGenre
+            ? `Aligned with your ${preferredGenres[0]} preferences`
+            : `Trending in your favorite categories`
+        };
+      })
+      .sort((a, b) => b.matchScore - a.matchScore)
+      .slice(0, 4);
+  }, [allMovies, isInWatchlist, preferredGenres, calculateMatchScore]);
+
+  // Handle Feedback Submission
+  const handleFeedbackSubmit = (movie, rating, reviewText, tags) => {
+    submitRatingAndReview(movie, rating, reviewText, tags);
+    setSelectedFeedbackMovie(null);
+  };
+
+  return (
+    <div className="space-y-8 animate-in fade-in duration-300">
+      {/* SECTION HEADER & SIGNAL STATUS BAR */}
+      <div className="glass-panel p-5 sm:p-6 rounded-3xl border border-white/10 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-cyan-500/20 to-indigo-500/30 border border-cyan-400/40 flex items-center justify-center text-cyan-400 shrink-0 shadow-lg glow-cyan">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-xl sm:text-2xl font-bold text-white font-display tracking-tight">
+                  RECOMMENDED FOR YOU
+                </h2>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-400/30">
+                  AI SIGNAL ENGINE
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Continuously learning from your Watch History, Ratings, Bookings &amp; Watchlist.
+              </p>
+            </div>
+          </div>
+
+          {/* Real-time Signals Counter & Soft Refresh Button */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950/70 border border-white/10 text-xs font-mono text-slate-300">
+              <span className="text-cyan-400 font-bold">{watchHistory?.length || 0}</span> Watched
+              <span className="text-slate-600">•</span>
+              <span className="text-rose-400 font-bold">{watchlist?.length || 0}</span> Saved
+              <span className="text-slate-600">•</span>
+              <span className="text-amber-400 font-bold">{ratingsAndReviews?.length || 0}</span> Reviewed
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSoftRefresh}
+              disabled={isRefreshing}
+              className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-white/10 text-xs font-medium transition-all flex items-center gap-1.5"
+              title="Refresh Recommendation Signals"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-cyan-400' : ''}`} />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Dynamic Category Filter Chips */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+          <button
+            type="button"
+            onClick={() => setActiveFilter('ALL')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 ${
+              activeFilter === 'ALL'
+                ? 'bg-gradient-to-r from-cyan-500/25 to-indigo-500/25 text-cyan-300 border border-cyan-400/40 glow-cyan'
+                : 'bg-slate-900/60 text-slate-400 hover:text-white border border-white/5'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" /> All Recommendations
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveFilter('WATCHED')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 ${
+              activeFilter === 'WATCHED'
+                ? 'bg-cyan-500/25 text-cyan-300 border border-cyan-400/40 glow-cyan'
+                : 'bg-slate-900/60 text-slate-400 hover:text-white border border-white/5'
+            }`}
+          >
+            <History className="w-3.5 h-3.5 text-cyan-400" />
+            Because You Watched {lastWatched ? `(${lastWatched.title})` : ''}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveFilter('LIKED')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 ${
+              activeFilter === 'LIKED'
+                ? 'bg-amber-500/25 text-amber-300 border border-amber-400/40'
+                : 'bg-slate-900/60 text-slate-400 hover:text-white border border-white/5'
+            }`}
+          >
+            <Star className="w-3.5 h-3.5 text-amber-400" />
+            Based on Reviews &amp; Likes
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveFilter('WATCHLIST')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 ${
+              activeFilter === 'WATCHLIST'
+                ? 'bg-rose-500/25 text-rose-300 border border-rose-400/40'
+                : 'bg-slate-900/60 text-slate-400 hover:text-white border border-white/5'
+            }`}
+          >
+            <Heart className="w-3.5 h-3.5 text-rose-400" />
+            Watchlist &amp; Genre Habits
+          </button>
+        </div>
+      </div>
+
+      {/* SUB-ROW 1: Because You Watched [Movie Title] */}
+      {(activeFilter === 'ALL' || activeFilter === 'WATCHED') && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-cyan-500/20 text-cyan-400 flex items-center justify-center border border-cyan-500/30">
+                <History className="w-3.5 h-3.5" />
+              </div>
+              <div>
+                <h3 className="text-base sm:text-lg font-bold text-white font-display">
+                  Because You Watched {lastWatched ? `"${lastWatched.title}"` : 'Sci-Fi Blockbusters'}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  {lastWatched
+                    ? `Based on your ${lastWatched.completionRate}% completion rate of ${lastWatched.genre}`
+                    : 'Personalized based on your streaming history'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+            {becauseWatchedMovies.map((movie) => (
+              <MovieCard
+                key={`watched-${movie.id}`}
+                movie={movie}
+                matchScore={movie.matchScore}
+                recommendationReason={movie.recommendationReason}
+                isInWatchlist={isInWatchlist(movie.id)}
+                watchHistoryEntry={watchHistory.find((w) => w.movieId === movie.id)}
+                userReview={getMovieRating(movie.id)}
+                onBookMovie={onBookMovie}
+                onStreamMovie={onStreamMovie}
+                onToggleWatchlist={toggleWatchlist}
+                onWatchTrailer={(m) => setActiveTrailerMovie(m)}
+                onOpenFeedback={(m) => setSelectedFeedbackMovie(m)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* SUB-ROW 2: Based on Movies You Liked & Reviewed */}
+      {(activeFilter === 'ALL' || activeFilter === 'LIKED') && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-amber-500/20 text-amber-400 flex items-center justify-center border border-amber-500/30">
+                <ThumbsUp className="w-3.5 h-3.5" />
+              </div>
+              <div>
+                <h3 className="text-base sm:text-lg font-bold text-white font-display">
+                  Based on Movies You Liked &amp; Reviewed
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  {highRatedReview
+                    ? `Inspired by your ${highRatedReview.rating}★ rating for "${highRatedReview.movieTitle}"`
+                    : 'Curated from titles receiving glowing feedback from audiences'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+            {basedOnLikedMovies.map((movie) => (
+              <MovieCard
+                key={`liked-${movie.id}`}
+                movie={movie}
+                matchScore={movie.matchScore}
+                recommendationReason={movie.recommendationReason}
+                isInWatchlist={isInWatchlist(movie.id)}
+                watchHistoryEntry={watchHistory.find((w) => w.movieId === movie.id)}
+                userReview={getMovieRating(movie.id)}
+                onBookMovie={onBookMovie}
+                onStreamMovie={onStreamMovie}
+                onToggleWatchlist={toggleWatchlist}
+                onWatchTrailer={(m) => setActiveTrailerMovie(m)}
+                onOpenFeedback={(m) => setSelectedFeedbackMovie(m)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* SUB-ROW 3: From Your Watchlist & Genre Habits */}
+      {(activeFilter === 'ALL' || activeFilter === 'WATCHLIST') && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-indigo-500/20 text-indigo-400 flex items-center justify-center border border-indigo-500/30">
+                <Heart className="w-3.5 h-3.5" />
+              </div>
+              <div>
+                <h3 className="text-base sm:text-lg font-bold text-white font-display">
+                  From Your Watchlist &amp; Genre Habits
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Synergized with saved titles ({watchlist?.length || 0} saved) &amp; profile genres ({preferredGenres.join(', ')})
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+            {watchlistHabitMovies.map((movie) => (
+              <MovieCard
+                key={`watchlist-${movie.id}`}
+                movie={movie}
+                matchScore={movie.matchScore}
+                recommendationReason={movie.recommendationReason}
+                isInWatchlist={isInWatchlist(movie.id)}
+                watchHistoryEntry={watchHistory.find((w) => w.movieId === movie.id)}
+                userReview={getMovieRating(movie.id)}
+                onBookMovie={onBookMovie}
+                onStreamMovie={onStreamMovie}
+                onToggleWatchlist={toggleWatchlist}
+                onWatchTrailer={(m) => setActiveTrailerMovie(m)}
+                onOpenFeedback={(m) => setSelectedFeedbackMovie(m)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* INTERACTIVE FEEDBACK MODAL */}
+      <MovieFeedbackModal
+        isOpen={Boolean(selectedFeedbackMovie)}
+        movie={selectedFeedbackMovie}
+        existingReview={selectedFeedbackMovie ? getMovieRating(selectedFeedbackMovie.id) : null}
+        onClose={() => setSelectedFeedbackMovie(null)}
+        onSubmitFeedback={handleFeedbackSubmit}
+      />
+
+      {/* TRAILER PREVIEW MODAL */}
+      {activeTrailerMovie && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="relative w-full max-w-3xl glass-panel bg-slate-900 border border-white/20 rounded-3xl overflow-hidden shadow-2xl">
+            <div className="p-4 bg-slate-950/80 border-b border-white/10 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Play className="w-4 h-4 text-cyan-400 fill-current" />
+                <span className="text-sm font-bold text-white font-display">
+                  Trailer: {activeTrailerMovie.title}
+                </span>
+                <span className="text-xs text-slate-400">({activeTrailerMovie.genre})</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTrailerMovie(null)}
+                className="p-1.5 rounded-full text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="aspect-video bg-black relative flex items-center justify-center">
+              <video
+                src="https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4"
+                poster={activeTrailerMovie.backdrop || activeTrailerMovie.poster}
+                controls
+                autoPlay
+                className="w-full h-full object-contain"
+              />
+            </div>
+
+            <div className="p-4 bg-slate-950/90 flex items-center justify-between gap-4">
+              <p className="text-xs text-slate-300 line-clamp-1">{activeTrailerMovie.description}</p>
+              <div className="flex gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const m = activeTrailerMovie;
+                    setActiveTrailerMovie(null);
+                    if (onBookMovie) onBookMovie(m);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-bold transition-all glow-cyan"
+                >
+                  Book Tickets
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const m = activeTrailerMovie;
+                    setActiveTrailerMovie(null);
+                    if (onStreamMovie) onStreamMovie(m);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold border border-white/10 transition-colors"
+                >
+                  Stream Now
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default PersonalizedRecommendations;

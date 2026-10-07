@@ -1,0 +1,37 @@
+# Frontend dependencies
+node_modules/
+cinema-connect/node_modules/
+
+# Frontend environment files / secrets
+.env
+.env.*
+!.env.example
+cinema-connect/.env
+cinema-connect/.env.*
+!cinema-connect/.env.example
+
+# Frontend build files
+dist/
+cinema-connect/dist/
+
+# Backend generated files
+target/
+backend/target/
+
+# IDE files
+.idea/
+.vscode/
+*.iml
+
+# Database backups / database files
+*.bak
+*.mdf
+*.ldf
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
+backend/.maven/

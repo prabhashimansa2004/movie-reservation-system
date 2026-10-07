@@ -1,0 +1,20 @@
+Command: node tests/frontend-persistence.cjs
+Exit code: 0
+PASS No seeded business records before API load
+PASS Session identity and server-generated IDs loaded
+PASS Failed PUT reported as failure
+PASS Failed PUT does not create phantom UI data
+PASS Successful PUT is followed by API read
+PASS Movie certificate sent as backend string, not numeric review score
+PASS POST replaces draft ID with database ID
+PASS Hall edits use PUT rather than duplicate POST
+PASS Promotion toggle persists false through PUT
+PASS Reservation sends actual customer, show and seat IDs
+PASS Bank-slip reservation uses the backend payment enum name
+PASS Promotion code and receipt included in atomic reservation
+PASS Reservation failure is not acknowledged as saved
+PASS Empty GET after final DELETE stays empty without restoring seeds
+PASS Backend error exposed to the user
+PASS Acknowledged write remains successful when subsequent GET fails
+PASS Committed record is not lost on refresh failure
+17 API-boundary checks passed (API double; no live database).

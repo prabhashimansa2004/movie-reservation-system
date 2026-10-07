@@ -1,0 +1,1754 @@
+--- a/backend/src/main/java/com/moviereservation/common/MediaUrls.java
++++ b/backend/src/main/java/com/moviereservation/common/MediaUrls.java
+@@ -0,0 +1,14 @@
++package com.moviereservation.common;
++import java.net.URI;
++public final class MediaUrls {
++ private MediaUrls() {}
++ public static String optional(Object value) {
++  String text=value==null?"":value.toString().trim();
++  if(text.isEmpty())return "";
++  try {
++   URI uri=new URI(text);
++   if(text.length()>500 || !("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme())) || uri.getHost()==null || uri.getUserInfo()!=null)throw new IllegalArgumentException();
++   return text;
++  } catch(Exception e){throw new IllegalArgumentException("Media URLs must be valid http:// or https:// addresses, at most 500 characters, without embedded credentials.");}
++ }
++}
+--- a/backend/src/main/java/com/moviereservation/config/DatabaseConfig.java
++++ b/backend/src/main/java/com/moviereservation/config/DatabaseConfig.java
+@@ -58,6 +58,7 @@
+             }
+             if (!exists) populator.addScript(new ClassPathResource("schema-sqlserver.sql"));
+             populator.addScript(new ClassPathResource("migration-persistence.sql"));
++            populator.addScript(new ClassPathResource("migration-targeted-features.sql"));
+         } catch (java.sql.SQLException ex) {
+             throw new IllegalStateException("Cannot connect to SQL Server. Check DB_URL, DB_USERNAME and DB_PASSWORD.", ex);
+         }
+--- a/backend/src/main/java/com/moviereservation/modules/payment/controller/BankSlipController.java
++++ b/backend/src/main/java/com/moviereservation/modules/payment/controller/BankSlipController.java
+@@ -88,8 +88,8 @@
+ 
+         if (success) {
+             String msg = "APPROVED".equals(statusStr)
+-                    ? "Bank slip approved. Booking confirmed and QR tickets issued."
+-                    : "Bank slip rejected. Seats released; status is visible in the customer booking history.";
++                    ? "Payment approved. Booking or streaming access is now confirmed."
++                    : "Payment rejected. Check the booking or streaming purchase status.";
+             return ResponseEntity.ok(ApiResponse.ok(msg, Map.of(
+                     "paymentId", paymentId,
+                     "status", statusStr,
+--- a/backend/src/main/java/com/moviereservation/modules/payment/controller/PaymentController.java
++++ b/backend/src/main/java/com/moviereservation/modules/payment/controller/PaymentController.java
+@@ -41,6 +41,11 @@
+ 
+     }
+ 
++    @PostMapping("/streaming/{movieId}")
++    public ApiResponse<java.util.Map<String,Object>> purchaseStreaming(@PathVariable long movieId,@RequestBody CheckoutPaymentRequest request){
++        return ApiResponse.ok("Streaming purchase",paymentService.purchaseStreaming(com.moviereservation.common.CurrentUser.id(),movieId,request));
++    }
++
+     @PostMapping("/verify")
+     public ResponseEntity<ApiResponse<PaymentResponse>> verifyPayment(@RequestBody VerifyPaymentRequest request) {
+         log.info("REST: POST /api/payments/verify for payment_id={}", request.getPaymentId());
+--- a/backend/src/main/java/com/moviereservation/modules/payment/model/Payment.java
++++ b/backend/src/main/java/com/moviereservation/modules/payment/model/Payment.java
+@@ -6,6 +6,7 @@
+ public class Payment {
+     private Long paymentId;
+     private Long bookingId;
++    private Long streamingPurchaseId;
+     private PaymentMethod paymentMethod;
+     private PaymentStatus paymentStatus;
+     private String slipImageUrl;
+@@ -19,6 +20,9 @@
+ 
+     public Long getPaymentId() { return paymentId; }
+     public void setPaymentId(Long paymentId) { this.paymentId = paymentId; }
++
++    public Long getStreamingPurchaseId(){return streamingPurchaseId;}
++    public void setStreamingPurchaseId(Long id){this.streamingPurchaseId=id;}
+ 
+     public Long getBookingId() { return bookingId; }
+     public void setBookingId(Long bookingId) { this.bookingId = bookingId; }
+@@ -52,6 +56,7 @@
+     public static class Builder {
+         private Long paymentId;
+         private Long bookingId;
++    private Long streamingPurchaseId;
+         private PaymentMethod paymentMethod;
+         private PaymentStatus paymentStatus;
+         private String slipImageUrl;
+@@ -62,6 +67,7 @@
+         private LocalDateTime transactionDate;
+ 
+         public Builder paymentId(Long paymentId) { this.paymentId = paymentId; return this; }
++        public Builder streamingPurchaseId(Long id){this.streamingPurchaseId=id;return this;}
+         public Builder bookingId(Long bookingId) { this.bookingId = bookingId; return this; }
+         public Builder paymentMethod(PaymentMethod paymentMethod) { this.paymentMethod = paymentMethod; return this; }
+         public Builder paymentStatus(PaymentStatus paymentStatus) { this.paymentStatus = paymentStatus; return this; }
+@@ -76,6 +82,7 @@
+             Payment p = new Payment();
+             p.paymentId = this.paymentId;
+             p.bookingId = this.bookingId;
++            p.streamingPurchaseId=this.streamingPurchaseId;
+             p.paymentMethod = this.paymentMethod;
+             p.paymentStatus = this.paymentStatus;
+             p.slipImageUrl = this.slipImageUrl;
+--- a/backend/src/main/java/com/moviereservation/modules/payment/repository/impl/BankSlipRepositoryImpl.java
++++ b/backend/src/main/java/com/moviereservation/modules/payment/repository/impl/BankSlipRepositoryImpl.java
+@@ -31,7 +31,7 @@
+ 
+     private final RowMapper<BankSlipDetailDTO> slipDetailRowMapper = (rs, rowNum) -> BankSlipDetailDTO.builder()
+             .paymentId(rs.getLong("payment_id"))
+-            .bookingId(rs.getLong("booking_id"))
++            .bookingId(rs.getObject("booking_id")==null?null:rs.getLong("booking_id"))
+             .customerName(rs.getString("customer_name"))
+             .customerPhone(rs.getString("phone_number"))
+             .customerEmail(rs.getString("email"))
+@@ -63,7 +63,7 @@
+                          "JOIN movies m ON s.movie_id = m.movie_id " +
+                          "JOIN screen_halls sh ON s.hall_id = sh.hall_id " +
+                          "WHERE p.status = 'PENDING' " +
+-                         "ORDER BY p.created_at ASC";
++                         "UNION ALL SELECT p.payment_id,p.booking_id,u.name,cp.phone_number,u.email,m.title,'Online streaming',p.amount,p.slip_url,p.slip_image_url,p.transaction_reference,p.status,p.created_at FROM payments p JOIN streaming_purchases sp ON sp.purchase_id=p.streaming_purchase_id JOIN users u ON u.user_id=sp.user_id LEFT JOIN customer_profiles cp ON cp.user_id=u.user_id JOIN movies m ON m.movie_id=sp.movie_id WHERE p.status='PENDING' ORDER BY created_at ASC";
+ 
+             return jdbcTemplate.query(sql, slipDetailRowMapper);
+     }
+--- a/backend/src/main/java/com/moviereservation/modules/payment/repository/impl/PaymentRepositoryImpl.java
++++ b/backend/src/main/java/com/moviereservation/modules/payment/repository/impl/PaymentRepositoryImpl.java
+@@ -31,7 +31,8 @@
+ 
+     private final RowMapper<Payment> paymentRowMapper = (rs, rowNum) -> Payment.builder()
+             .paymentId(rs.getLong("payment_id"))
+-            .bookingId(rs.getLong("booking_id"))
++            .bookingId(rs.getObject("booking_id")==null?null:rs.getLong("booking_id"))
++            .streamingPurchaseId(rs.getObject("streaming_purchase_id")==null?null:rs.getLong("streaming_purchase_id"))
+             .paymentMethod(PaymentMethod.valueOf("BANK_TRANSFER".equals(rs.getString("payment_method")) ? "BANK_SLIP" : rs.getString("payment_method")))
+             .paymentStatus(PaymentStatus.valueOf(rs.getString("status")))
+             .slipImageUrl(rs.getString("slip_image_url"))
+@@ -44,13 +45,14 @@
+ 
+     @Override
+     public Long createPayment(Payment payment) {
+-        String sql = "INSERT INTO payments (booking_id, payment_method, status, slip_image_url, amount, transaction_reference) " +
+-                     "VALUES (?, ?, ?, ?, ?, ?)";
++        String sql = "INSERT INTO payments (booking_id, payment_method, status, slip_image_url, amount, transaction_reference, streaming_purchase_id) " +
++                     "VALUES (?, ?, ?, ?, ?, ?, ?)";
+         KeyHolder keyHolder = new GeneratedKeyHolder();
+ 
+         jdbcTemplate.update(connection -> {
+             PreparedStatement ps = connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+-            ps.setLong(1, payment.getBookingId());
++            ps.setObject(1, payment.getBookingId(), java.sql.Types.BIGINT);
++            ps.setObject(7, payment.getStreamingPurchaseId(), java.sql.Types.BIGINT);
+             ps.setString(2, payment.getPaymentMethod().name());
+             ps.setString(3, payment.getPaymentStatus().name());
+             ps.setString(4, payment.getSlipImageUrl());
+@@ -65,7 +67,7 @@
+ 
+     @Override
+     public Optional<Payment> findById(Long paymentId) {
+-        String sql = "SELECT payment_id, booking_id, payment_method, status, slip_image_url, amount, transaction_reference, verified_by_staff_id, verified_at, created_at " +
++        String sql = "SELECT payment_id, booking_id, streaming_purchase_id, payment_method, status, slip_image_url, amount, transaction_reference, verified_by_staff_id, verified_at, created_at " +
+                      "FROM payments WITH (UPDLOCK,ROWLOCK) WHERE payment_id = ?";
+         try {
+             Payment payment = jdbcTemplate.queryForObject(sql, paymentRowMapper, paymentId);
+@@ -77,7 +79,7 @@
+ 
+     @Override
+     public Optional<Payment> findByBookingId(Long bookingId) {
+-        String sql = "SELECT payment_id, booking_id, payment_method, status, slip_image_url, amount, transaction_reference, verified_by_staff_id, verified_at, created_at " +
++        String sql = "SELECT payment_id, booking_id, streaming_purchase_id, payment_method, status, slip_image_url, amount, transaction_reference, verified_by_staff_id, verified_at, created_at " +
+                      "FROM payments WHERE booking_id = ?";
+         try {
+             Payment payment = jdbcTemplate.queryForObject(sql, paymentRowMapper, bookingId);
+@@ -89,7 +91,7 @@
+ 
+     @Override
+     public List<Payment> findPendingPayments() {
+-        String sql = "SELECT payment_id, booking_id, payment_method, status, slip_image_url, amount, transaction_reference, verified_by_staff_id, verified_at, created_at " +
++        String sql = "SELECT payment_id, booking_id, streaming_purchase_id, payment_method, status, slip_image_url, amount, transaction_reference, verified_by_staff_id, verified_at, created_at " +
+                      "FROM payments WHERE status = 'PENDING' ORDER BY created_at ASC";
+         return jdbcTemplate.query(sql, paymentRowMapper);
+     }
+--- a/backend/src/main/java/com/moviereservation/modules/payment/service/PaymentService.java
++++ b/backend/src/main/java/com/moviereservation/modules/payment/service/PaymentService.java
+@@ -12,4 +12,5 @@
+     PaymentResponse processCheckout(CheckoutPaymentRequest request);
+     PaymentResponse verifyPayment(VerifyPaymentRequest request);
+     List<PaymentResponse> getPendingPayments();
++    java.util.Map<String,Object> purchaseStreaming(long userId,long movieId,CheckoutPaymentRequest request);
+ }
+--- a/backend/src/main/java/com/moviereservation/modules/payment/service/impl/PaymentServiceImpl.java
++++ b/backend/src/main/java/com/moviereservation/modules/payment/service/impl/PaymentServiceImpl.java
+@@ -31,10 +31,12 @@
+ 
+     private final PaymentRepository paymentRepository;
+     private final BookingRepository bookingRepository;
++    private final com.moviereservation.modules.streaming.repository.StreamingPurchaseRepository streamingPurchases;
+ 
+-    public PaymentServiceImpl(PaymentRepository paymentRepository, BookingRepository bookingRepository) {
++    public PaymentServiceImpl(PaymentRepository paymentRepository, BookingRepository bookingRepository, com.moviereservation.modules.streaming.repository.StreamingPurchaseRepository streamingPurchases) {
+         this.paymentRepository = paymentRepository;
+         this.bookingRepository = bookingRepository;
++        this.streamingPurchases=streamingPurchases;
+     }
+ 
+     @Override
+@@ -109,6 +111,24 @@
+     }
+ 
+     @Override
++    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.SERIALIZABLE)
++    public java.util.Map<String,Object> purchaseStreaming(long userId,long movieId,CheckoutPaymentRequest request) {
++        var movie=streamingPurchases.movie(movieId);
++        long purchaseId=streamingPurchases.lockPurchase(userId,movieId);
++        String prior=streamingPurchases.status(userId,movieId);
++        if("APPROVED".equals(prior) || "PENDING".equals(prior))return java.util.Map.of("status",prior,"purchaseId",purchaseId,"purchased","APPROVED".equals(prior));
++        if(!Boolean.TRUE.equals(movie.get("streamable")) || movie.get("streaming_price")==null || !com.moviereservation.modules.streaming.service.StreamingAccessService.playable(movie.get("media_url")))throw new BadRequestException("This movie needs a streaming price and playable media before it can be purchased.");
++        if(request.getPaymentMethod()==null)throw new BadRequestException("Choose a payment method.");
++        boolean card=request.getPaymentMethod()==PaymentMethod.ONLINE_CARD;
++        String slip=request.getSlipImageUrl();
++        if(!card && (slip==null || !slip.matches("^data:(image/(png|jpeg)|application/pdf);base64,[A-Za-z0-9+/=\\r\\n]+$") || slip.length()>7*1024*1024))throw new BadRequestException("Upload a PNG, JPEG or PDF test receipt under 5 MB.");
++        var status=card?PaymentStatus.APPROVED:PaymentStatus.PENDING;
++        String ref=(card?"DEMO-STREAM-":"SLIP-STREAM-")+UUID.randomUUID();
++        Long paymentId=paymentRepository.createPayment(Payment.builder().streamingPurchaseId(purchaseId).paymentMethod(request.getPaymentMethod()).paymentStatus(status).amount((java.math.BigDecimal)movie.get("streaming_price")).slipImageUrl(card?null:slip).transactionReference(ref).build());
++        return java.util.Map.of("paymentId",paymentId,"purchaseId",purchaseId,"status",status.name(),"purchased",card,"message",card?"Demo payment recorded. No money was charged.":"Receipt saved. Streaming unlocks only after staff approval.");
++    }
++
++    @Override
+     @Transactional
+     public PaymentResponse verifyPayment(VerifyPaymentRequest request) {
+         log.info("Verifying payment_id={}, status={} by staff_user_id={}", request.getPaymentId(), request.getStatus(), request.getStaffUserId());
+@@ -118,6 +138,10 @@
+ 
+         if(payment.getPaymentStatus()!=PaymentStatus.PENDING)throw new BadRequestException("Payment has already been reviewed.");
+         if(request.getStatus()!=PaymentStatus.APPROVED && request.getStatus()!=PaymentStatus.REJECTED)throw new BadRequestException("Choose APPROVED or REJECTED.");
++        if(payment.getStreamingPurchaseId()!=null){
++            paymentRepository.updatePaymentStatus(payment.getPaymentId(),request.getStatus(),request.getStaffUserId());
++            return PaymentResponse.builder().paymentId(payment.getPaymentId()).paymentMethod(payment.getPaymentMethod()).paymentStatus(request.getStatus()).amount(payment.getAmount()).message("Streaming payment reviewed").build();
++        }
+         var booking=bookingRepository.findById(payment.getBookingId()).orElseThrow(()->new ResourceNotFoundException("Booking not found"));
+         if(booking.getBookingStatus()==BookingStatus.CANCELLED)throw new BadRequestException("Cannot approve a cancelled booking.");
+         paymentRepository.updatePaymentStatus(payment.getPaymentId(), request.getStatus(), request.getStaffUserId());
+--- a/backend/src/main/java/com/moviereservation/modules/scheduling/controller/MovieController.java
++++ b/backend/src/main/java/com/moviereservation/modules/scheduling/controller/MovieController.java
+@@ -33,7 +33,7 @@
+     public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getAllMovies() {
+         String sql = "SELECT movie_id AS id, title, description AS synopsis, genre, duration_minutes AS durationMins, " +
+                 "release_date AS releaseDate, language, rating, poster_url AS posterUrl, backdrop_url AS backdropUrl, " +
+-                "trailer_url AS trailerUrl, director, cast_names AS castJson, streamable, popularity, (SELECT AVG(r.rating) FROM ratings_reviews r WHERE r.movie_id=movies.movie_id) AS averageRating, created_at AS createdAt " +
++                "trailer_url AS trailerUrl, streaming_price AS streamingPrice, director, cast_names AS castJson, streamable, popularity, (SELECT AVG(r.rating) FROM ratings_reviews r WHERE r.movie_id=movies.movie_id) AS averageRating, created_at AS createdAt " +
+                 "FROM movies ORDER BY movie_id DESC";
+         List<Map<String, Object>> movies = jdbcTemplate.queryForList(sql);
+         return ResponseEntity.ok(ApiResponse.ok("Movies retrieved successfully", movies));
+@@ -43,7 +43,7 @@
+     public ResponseEntity<ApiResponse<Map<String, Object>>> getMovieById(@PathVariable Long id) {
+         String sql = "SELECT movie_id AS id, title, description AS synopsis, genre, duration_minutes AS durationMins, " +
+                 "release_date AS releaseDate, language, rating, poster_url AS posterUrl, backdrop_url AS backdropUrl, " +
+-                "trailer_url AS trailerUrl, director, cast_names AS castJson, streamable, popularity, (SELECT AVG(r.rating) FROM ratings_reviews r WHERE r.movie_id=movies.movie_id) AS averageRating, created_at AS createdAt " +
++                "trailer_url AS trailerUrl, streaming_price AS streamingPrice, director, cast_names AS castJson, streamable, popularity, (SELECT AVG(r.rating) FROM ratings_reviews r WHERE r.movie_id=movies.movie_id) AS averageRating, created_at AS createdAt " +
+                 "FROM movies WHERE movie_id = ?";
+         List<Map<String, Object>> list = jdbcTemplate.queryForList(sql, id);
+         if (list.isEmpty()) {
+@@ -56,6 +56,7 @@
+     @PostMapping
+     @org.springframework.transaction.annotation.Transactional
+     public ResponseEntity<ApiResponse<Map<String, Object>>> createMovie(@RequestBody Map<String, Object> body) {
++        java.math.BigDecimal streamingPrice = streamingPrice(body);
+         String title = (String) body.getOrDefault("title", "Untitled");
+         String synopsis = (String) body.getOrDefault("synopsis", body.getOrDefault("description", ""));
+         String genre = (String) body.getOrDefault("genre", "Action");
+@@ -63,10 +64,12 @@
+         String releaseDateStr = (String) body.getOrDefault("releaseDate", body.getOrDefault("release_date", LocalDate.now().toString()));
+         String language = (String) body.getOrDefault("language", "English");
+         String rating = String.valueOf(body.getOrDefault("certificate", body.getOrDefault("rating", "PG-13")));
+-        String posterUrl = (String) body.getOrDefault("posterUrl", body.getOrDefault("poster_url", ""));
+-        String backdropUrl = (String) body.getOrDefault("backdropUrl", body.getOrDefault("backdrop_url", ""));
+-        String trailerUrl = (String) body.getOrDefault("trailerUrl", body.getOrDefault("trailer_url", ""));
++        String posterUrl = com.moviereservation.common.MediaUrls.optional(body.getOrDefault("posterUrl", body.get("poster_url")));
++        String backdropUrl = com.moviereservation.common.MediaUrls.optional(body.getOrDefault("backdropUrl", body.get("backdrop_url")));
++        String trailerUrl = com.moviereservation.common.MediaUrls.optional(body.getOrDefault("trailerUrl", body.get("trailer_url")));
+         Boolean streamable = Boolean.TRUE.equals(body.get("streamable"));
++        com.moviereservation.common.MediaUrls.optional(body.get("trailerUrl"));
++        com.moviereservation.common.MediaUrls.optional(body.get("backdropUrl"));
+         Number popularity = (Number) body.getOrDefault("popularity", 80);
+ 
+         String sql = "INSERT INTO movies (title, description, genre, duration_minutes, release_date, language, rating, poster_url, backdrop_url, trailer_url, streamable, popularity) " +
+@@ -93,6 +96,7 @@
+         Number key = keyHolder.getKey();
+         Long newId = key != null ? key.longValue() : null;
+         jdbcTemplate.update("UPDATE movies SET director=?,cast_names=? WHERE movie_id=?",body.getOrDefault("director",""),new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(body.getOrDefault("cast",List.of())).toString(),newId);
++        jdbcTemplate.update("UPDATE movies SET streaming_price=? WHERE movie_id=?",streamingPrice,newId);
+         log.info("Created new movie in database with id={}", newId);
+ 
+         return ResponseEntity.status(HttpStatus.CREATED)
+@@ -102,26 +106,39 @@
+     @PutMapping("/{id}")
+     @org.springframework.transaction.annotation.Transactional
+     public ResponseEntity<ApiResponse<Map<String, Object>>> updateMovie(@PathVariable Long id, @RequestBody Map<String, Object> body) {
++        java.math.BigDecimal streamingPrice = streamingPrice(body);
+         String title = (String) body.getOrDefault("title", "Untitled");
+         String synopsis = (String) body.getOrDefault("synopsis", body.getOrDefault("description", ""));
+         String genre = (String) body.getOrDefault("genre", "Action");
+         Number duration = (Number) body.getOrDefault("durationMins", body.getOrDefault("duration_minutes", 120));
+         String language = (String) body.getOrDefault("language", "English");
+         String rating = String.valueOf(body.getOrDefault("certificate", body.getOrDefault("rating", "PG-13")));
+-        String posterUrl = (String) body.getOrDefault("posterUrl", body.getOrDefault("poster_url", ""));
++        String posterUrl = com.moviereservation.common.MediaUrls.optional(body.getOrDefault("posterUrl", body.get("poster_url")));
+         Boolean streamable = Boolean.TRUE.equals(body.get("streamable"));
++        com.moviereservation.common.MediaUrls.optional(body.get("trailerUrl"));
++        com.moviereservation.common.MediaUrls.optional(body.get("backdropUrl"));
+ 
+         String sql = "UPDATE movies SET title = ?, description = ?, genre = ?, duration_minutes = ?, language = ?, rating = ?, poster_url = ?, streamable = ? WHERE movie_id = ?";
+         int updated = jdbcTemplate.update(sql, title, synopsis, genre, duration.intValue(), language, rating != null ? rating.toString() : "PG-13", posterUrl, streamable, id);
+ 
+         if (updated > 0) {
++            jdbcTemplate.update("UPDATE movies SET streaming_price=? WHERE movie_id=?",streamingPrice,id);
+             jdbcTemplate.update("UPDATE movies SET release_date=?,backdrop_url=?,trailer_url=?,popularity=?,director=?,cast_names=? WHERE movie_id=?",
+-                java.sql.Date.valueOf(body.getOrDefault("releaseDate",LocalDate.now().toString()).toString()),body.getOrDefault("backdropUrl",""),body.getOrDefault("trailerUrl",""),body.getOrDefault("popularity",0),body.getOrDefault("director",""),new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(body.getOrDefault("cast",List.of())).toString(),id);
++                java.sql.Date.valueOf(body.getOrDefault("releaseDate",LocalDate.now().toString()).toString()),com.moviereservation.common.MediaUrls.optional(body.get("backdropUrl")),com.moviereservation.common.MediaUrls.optional(body.get("trailerUrl")),body.getOrDefault("popularity",0),body.getOrDefault("director",""),new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(body.getOrDefault("cast",List.of())).toString(),id);
+             log.info("Updated movie id={} in database", id);
+             return ResponseEntity.ok(ApiResponse.ok("Movie updated in database", Map.of("id", id, "title", title)));
+         } else {
+             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.error("Movie not found"));
+         }
++    }
++
++    private java.math.BigDecimal streamingPrice(Map<String,Object> body) {
++        Object raw=body.get("streamingPrice");
++        if(raw==null || raw.toString().isBlank())return null;
++        java.math.BigDecimal price;
++        try {price=new java.math.BigDecimal(raw.toString()).setScale(2,java.math.RoundingMode.UNNECESSARY);} catch(ArithmeticException e){throw new IllegalArgumentException("Streaming price must have at most two decimal places.");}
++        if(price.signum()<=0 || price.compareTo(new java.math.BigDecimal("99999999.99"))>0)throw new IllegalArgumentException("Streaming price must be positive with at most two decimal places.");
++        return price;
+     }
+ 
+     @DeleteMapping("/{id}")
+--- a/backend/src/main/java/com/moviereservation/modules/scheduling/controller/ShowtimeController.java
++++ b/backend/src/main/java/com/moviereservation/modules/scheduling/controller/ShowtimeController.java
+@@ -81,6 +81,7 @@
+     @PostMapping
+     @org.springframework.transaction.annotation.Transactional(isolation=org.springframework.transaction.annotation.Isolation.SERIALIZABLE)
+     public ResponseEntity<ApiResponse<Map<String, Object>>> createShowtime(@RequestBody Map<String, Object> body) {
++        validateFields(body);
+         Long movieId = Long.valueOf(body.get("movieId").toString());
+         Long hallId = Long.valueOf(body.get("hallId").toString());
+         String dateStr = (String) body.get("date");
+@@ -92,7 +93,7 @@
+         LocalDateTime end = LocalDateTime.of(LocalDate.parse(dateStr), LocalTime.parse(endTimeStr));
+ 
+         validateSlot(null,hallId,start,end);
+-        if(priceMultiplier.doubleValue()<=0)throw new IllegalArgumentException("Price multiplier must be positive");
++        if(!Double.isFinite(priceMultiplier.doubleValue()) || priceMultiplier.doubleValue()<=0 || priceMultiplier.doubleValue()>99)throw new IllegalArgumentException("Price multiplier must be positive");
+         String sql = "INSERT INTO shows (movie_id, hall_id, start_time, end_time, price_multiplier, status) " +
+                 "VALUES (?, ?, ?, ?, ?, 'SCHEDULED')";
+ 
+@@ -133,7 +134,17 @@
+         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.error("Showtime not found"));
+     }
+ 
++    private void validateFields(Map<String,Object> body) {
++        try {
++            long movie=Long.parseLong(body.get("movieId").toString());
++            long hall=Long.parseLong(body.get("hallId").toString());
++            var start=LocalDateTime.parse(body.get("date")+"T"+body.get("startTime"));
++            var end=LocalDateTime.parse(body.get("date")+"T"+body.get("endTime"));
++            if(movie<=0 || hall<=0 || !end.isAfter(start))throw new IllegalArgumentException();
++        } catch(RuntimeException ex){throw new IllegalArgumentException("Choose a movie, hall, date and valid start/end times on the same day.");}
++    }
+     private void validateSlot(Long id,Long hall,LocalDateTime start,LocalDateTime end){
++        if(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM screen_halls WITH (UPDLOCK,HOLDLOCK) WHERE hall_id=? AND is_active=1",Integer.class,hall)==0)throw new IllegalArgumentException("Select an active hall.");
+         if(!end.isAfter(start))throw new IllegalArgumentException("End time must be after start time.");
+         if(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM shows WITH (UPDLOCK,HOLDLOCK) WHERE hall_id=? AND show_id<>? AND status<>'CANCELLED' AND start_time<? AND end_time>?",Integer.class,hall,id==null?-1:id,Timestamp.valueOf(end),Timestamp.valueOf(start))>0)
+           throw new com.moviereservation.common.exception.BadRequestException("This screening overlaps another show in the same hall.");
+@@ -141,12 +152,13 @@
+     @PutMapping("/{id}")
+     @org.springframework.transaction.annotation.Transactional(isolation=org.springframework.transaction.annotation.Isolation.SERIALIZABLE)
+     public ApiResponse<Map<String,Object>> update(@PathVariable long id,@RequestBody Map<String,Object>b){
+-        com.moviereservation.common.JdbcWrites.one(jdbcTemplate,"SELECT show_id FROM shows WHERE show_id=?",id);
++        validateFields(b);
++        com.moviereservation.common.JdbcWrites.one(jdbcTemplate,"SELECT show_id FROM shows WITH (UPDLOCK,HOLDLOCK) WHERE show_id=?",id);
+         if(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM bookings WHERE show_id=?",Integer.class,id)>0)throw new com.moviereservation.common.exception.BadRequestException("A show with bookings cannot be rescheduled.");
+         long hall=Long.parseLong(b.get("hallId").toString());
+         var start=LocalDateTime.parse(b.get("date")+"T"+b.get("startTime"));var end=LocalDateTime.parse(b.get("date")+"T"+b.get("endTime"));
+         double multiplier=((Number)b.getOrDefault("priceMultiplier",1)).doubleValue();
+-        if(multiplier<=0)throw new IllegalArgumentException("Price multiplier must be positive");
++        if(!Double.isFinite(multiplier) || multiplier<=0 || multiplier>99)throw new IllegalArgumentException("Price multiplier must be positive");
+         validateSlot(id,hall,start,end);
+         jdbcTemplate.update("DELETE FROM seat_locks WHERE show_id=?",id);
+         jdbcTemplate.update("DELETE FROM show_seats WHERE show_id=?",id);
+--- a/backend/src/main/java/com/moviereservation/modules/streaming/controller/PlaybackController.java
++++ b/backend/src/main/java/com/moviereservation/modules/streaming/controller/PlaybackController.java
+@@ -9,13 +9,15 @@
+ @RequestMapping("/api/stream")
+ public class PlaybackController {
+  private final JdbcTemplate db;
+- public PlaybackController(JdbcTemplate db){this.db=db;}
++ private final com.moviereservation.modules.streaming.service.StreamingAccessService access;
++ public PlaybackController(JdbcTemplate db,com.moviereservation.modules.streaming.service.StreamingAccessService access){this.db=db;this.access=access;}
++ @GetMapping("/{movieId}/access") public ApiResponse<Map<String,Object>> access(@PathVariable long movieId){return ApiResponse.ok("Streaming access",access.access(CurrentUser.id(),movieId));}
+  @GetMapping("/history") public ApiResponse<List<Map<String,Object>>> history(){return ApiResponse.ok("History",db.queryForList("SELECT h.history_id AS id,h.movie_id AS movieId,h.progress_seconds AS seconds,h.completed,h.last_watched_at AS watchedAt,m.duration_minutes AS durationMins FROM watch_history h JOIN movies m ON m.movie_id=h.movie_id WHERE h.user_id=? ORDER BY h.last_watched_at DESC",CurrentUser.id()));}
+  @GetMapping("/continue-watching") public ApiResponse<List<Map<String,Object>>> continuing(){return history();}
+- @GetMapping("/{movieId}") public ApiResponse<Map<String,Object>> stream(@PathVariable long movieId){var row=JdbcWrites.one(db,"SELECT s.stream_url AS url FROM media_streams s JOIN movies m ON m.movie_id=s.movie_id WHERE s.movie_id=? AND m.streamable=1",movieId);if(row.get("url").toString().contains("cdn.cineverse.com"))throw new BadRequestException("No playable media supplied. Configure a licensed media URL in media_streams.");return ApiResponse.ok("Stream",row);}
++ @GetMapping("/{movieId}") public ApiResponse<Map<String,Object>> stream(@PathVariable long movieId){access.requirePurchase(CurrentUser.id(),movieId);var row=JdbcWrites.one(db,"SELECT s.stream_url AS url FROM media_streams s JOIN movies m ON m.movie_id=s.movie_id WHERE s.movie_id=? AND m.streamable=1",movieId);if(row.get("url").toString().contains("cdn.cineverse.com"))throw new BadRequestException("No playable media supplied. Configure a licensed media URL in media_streams.");return ApiResponse.ok("Stream",row);}
+  @PostMapping("/{movieId}/progress") @Transactional(isolation=org.springframework.transaction.annotation.Isolation.SERIALIZABLE)
+  public ApiResponse<String> progress(@PathVariable long movieId,@RequestBody Map<String,Object>b){
+-  long uid=CurrentUser.id();int duration=db.queryForObject("SELECT duration_minutes*60 FROM movies WHERE movie_id=?",Integer.class,movieId);
++  long uid=CurrentUser.id();access.requirePurchase(uid,movieId);int duration=db.queryForObject("SELECT duration_minutes*60 FROM movies WHERE movie_id=?",Integer.class,movieId);
+   int seconds=Math.max(0,Math.min(duration,((Number)b.get("seconds")).intValue()));
+   int completed=seconds>=duration*0.95?1:0;
+   int n=db.update("UPDATE watch_history SET progress_seconds=?,completed=?,last_watched_at=CURRENT_TIMESTAMP,watched_at=CURRENT_TIMESTAMP WHERE user_id=? AND movie_id=?",seconds,completed,uid,movieId);
+--- a/backend/src/main/java/com/moviereservation/modules/streaming/controller/StreamingController.java
++++ b/backend/src/main/java/com/moviereservation/modules/streaming/controller/StreamingController.java
+@@ -29,7 +29,7 @@
+         log.info("REST: POST /api/streaming/download for user_id={}, movie_id={}", request.getUserId(), request.getMovieId());
+         request.setUserId(com.moviereservation.common.CurrentUser.id());
+         DownloadResponse response = streamingService.generateOfflineDownload(request);
+-        return ResponseEntity.ok(ApiResponse.success("Signed offline download stream generated", response));
++        return ResponseEntity.ok(ApiResponse.success("Authorized download link retrieved", response));
+     }
+ 
+     @GetMapping("/downloads/user/{userId}")
+--- a/backend/src/main/java/com/moviereservation/modules/streaming/repository/StreamingPurchaseRepository.java
++++ b/backend/src/main/java/com/moviereservation/modules/streaming/repository/StreamingPurchaseRepository.java
+@@ -0,0 +1,17 @@
++package com.moviereservation.modules.streaming.repository;
++import com.moviereservation.common.JdbcWrites;
++import org.springframework.jdbc.core.JdbcTemplate;
++import org.springframework.stereotype.Repository;
++import java.util.*;
++@Repository
++public class StreamingPurchaseRepository {
++ private final JdbcTemplate db;
++ public StreamingPurchaseRepository(JdbcTemplate db){this.db=db;}
++ public Map<String,Object> movie(long id){return JdbcWrites.one(db,"SELECT movie_id,streamable,streaming_price,(SELECT stream_url FROM media_streams WHERE movie_id=movies.movie_id) AS media_url FROM movies WHERE movie_id=?",id);}
++ public boolean purchased(long user,long movie){return db.queryForObject("SELECT COUNT(*) FROM streaming_purchases sp JOIN payments p ON p.streaming_purchase_id=sp.purchase_id WHERE sp.user_id=? AND sp.movie_id=? AND p.status='APPROVED'",Integer.class,user,movie)>0;}
++ public String status(long user,long movie){var list=db.queryForList("SELECT TOP 1 p.status FROM streaming_purchases sp JOIN payments p ON p.streaming_purchase_id=sp.purchase_id WHERE sp.user_id=? AND sp.movie_id=? ORDER BY CASE WHEN p.status='APPROVED' THEN 0 ELSE 1 END,p.payment_id DESC",user,movie);return list.isEmpty()?"NOT_PURCHASED":list.get(0).get("status").toString();}
++ public long lockPurchase(long user,long movie){
++  var rows=db.queryForList("SELECT purchase_id FROM streaming_purchases WITH (UPDLOCK,HOLDLOCK) WHERE user_id=? AND movie_id=?",user,movie);
++  return rows.isEmpty()?JdbcWrites.insert(db,"INSERT INTO streaming_purchases(user_id,movie_id) VALUES(?,?)",user,movie):((Number)rows.get(0).get("purchase_id")).longValue();
++ }
++}
+--- a/backend/src/main/java/com/moviereservation/modules/streaming/service/StreamingAccessService.java
++++ b/backend/src/main/java/com/moviereservation/modules/streaming/service/StreamingAccessService.java
+@@ -0,0 +1,27 @@
++package com.moviereservation.modules.streaming.service;
++import com.moviereservation.modules.streaming.repository.StreamingPurchaseRepository;
++import com.moviereservation.common.exception.BadRequestException;
++import org.springframework.stereotype.Service;
++import org.springframework.http.HttpStatus;
++import org.springframework.web.server.ResponseStatusException;
++import java.util.*;
++@Service
++public class StreamingAccessService {
++ private final StreamingPurchaseRepository purchases;
++ public StreamingAccessService(StreamingPurchaseRepository purchases){this.purchases=purchases;}
++ public void requirePurchase(long user,long movie){
++  if(!purchases.purchased(user,movie))throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Purchase streaming access before watching or downloading this movie.");
++ }
++ public Map<String,Object> access(long user,long movie){
++  var row=purchases.movie(movie);String status=purchases.status(user,movie);
++  var result=new HashMap<String,Object>();
++  result.put("purchased","APPROVED".equals(status));result.put("status",status);
++  result.put("price",row.get("streaming_price"));result.put("streamable",Boolean.TRUE.equals(row.get("streamable")));
++  result.put("available",Boolean.TRUE.equals(row.get("streamable")) && row.get("streaming_price")!=null && playable(row.get("media_url")));
++  return result;
++ }
++ public static boolean playable(Object url){
++  if(url==null || url.toString().isBlank() || url.toString().contains("cdn.cineverse.com"))return false;
++  try{return !com.moviereservation.common.MediaUrls.optional(url).isEmpty();}catch(IllegalArgumentException e){return false;}
++ }
++}
+--- a/backend/src/main/java/com/moviereservation/modules/streaming/service/impl/StreamingServiceImpl.java
++++ b/backend/src/main/java/com/moviereservation/modules/streaming/service/impl/StreamingServiceImpl.java
+@@ -24,7 +24,9 @@
+ 
+     private final StreamingRepository streamingRepository;
+ 
+-    public StreamingServiceImpl(StreamingRepository streamingRepository) {
++    private final com.moviereservation.modules.streaming.service.StreamingAccessService access;
++    public StreamingServiceImpl(StreamingRepository streamingRepository,com.moviereservation.modules.streaming.service.StreamingAccessService access) {
++        this.access=access;
+         this.streamingRepository = streamingRepository;
+     }
+ 
+@@ -34,6 +36,7 @@
+         log.info("Generating offline download for user_id={}, movie_id={}, quality={}", 
+                 request.getUserId(), request.getMovieId(), request.getQualityTier());
+ 
++        access.requirePurchase(request.getUserId(),request.getMovieId());
+         if (!streamingRepository.isMovieStreamable(request.getMovieId())) {
+             throw new BadRequestException("This movie is not enabled for digital streaming or offline download.");
+         }
+@@ -61,7 +64,7 @@
+     @Transactional(readOnly = true)
+     public List<DownloadResponse> getUserDownloads(Long userId) {
+         List<DownloadRecord> records = streamingRepository.findDownloadsByUserId(userId);
+-        return records.stream().map(r -> {
++        return records.stream().filter(r -> Boolean.TRUE.equals(access.access(userId,r.getMovieId()).get("purchased"))).map(r -> {
+             String title = streamingRepository.getMovieTitleById(r.getMovieId());
+             return DownloadResponse.builder()
+                     .downloadId(r.getDownloadId())
+@@ -70,7 +73,7 @@
+                     .movieTitle(title)
+                     .qualityTier(r.getQualityTier())
+                     .signedDownloadUrl(streamingRepository.findStreamUrlByMovieId(r.getMovieId()).orElse(null))
+-                    .estimatedFileSize("1080p".equalsIgnoreCase(r.getQualityTier()) ? "2.4 GB" : "1.2 GB")
++                    .estimatedFileSize("Unknown")
+                     .downloadedAt(r.getDownloadedAt())
+                     .licenseNotice("Download request record")
+                     .build();
+--- a/backend/src/main/java/com/moviereservation/modules/support/controller/SupportController.java
++++ b/backend/src/main/java/com/moviereservation/modules/support/controller/SupportController.java
+@@ -10,10 +10,18 @@
+  private final JdbcTemplate db;
+  public SupportController(JdbcTemplate db){this.db=db;}
+  private void access(long id){var row=JdbcWrites.one(db,"SELECT user_id FROM support_tickets WHERE ticket_id=?",id);if(!CurrentUser.staff())CurrentUser.owner(((Number)row.get("user_id")).longValue());}
+- @GetMapping("/tickets") public ApiResponse<List<Map<String,Object>>> list(){String sql="SELECT ticket_id AS id,subject,category,priority,status,message,created_at AS createdAt FROM support_tickets";return ApiResponse.ok("Support tickets",CurrentUser.staff()?db.queryForList(sql+" ORDER BY ticket_id DESC"):db.queryForList(sql+" WHERE user_id=? ORDER BY ticket_id DESC",CurrentUser.id()));}
++ @GetMapping("/tickets") public ApiResponse<List<Map<String,Object>>> list(){String sql="SELECT ticket_id AS id,user_id AS userId,subject,category,priority,status,message,created_at AS createdAt,CASE WHEN created_at<=CURRENT_TIMESTAMP AND DATEADD(minute,30,created_at)>CURRENT_TIMESTAMP THEN DATEDIFF_BIG(millisecond,CURRENT_TIMESTAMP,DATEADD(minute,30,created_at)) ELSE 0 END AS editRemainingMs FROM support_tickets";return ApiResponse.ok("Support tickets",CurrentUser.staff()?db.queryForList(sql+" ORDER BY ticket_id DESC"):db.queryForList(sql+" WHERE user_id=? ORDER BY ticket_id DESC",CurrentUser.id()));}
+  @PostMapping("/tickets") public ApiResponse<Map<String,Object>> create(@RequestBody Map<String,Object>b){String priority=JdbcWrites.text(b,"priority");if(!List.of("low","medium","high").contains(priority))priority="medium";long id=JdbcWrites.insert(db,"INSERT INTO support_tickets(user_id,subject,category,priority,message) VALUES(?,?,?,?,?)",CurrentUser.id(),JdbcWrites.required(b,"subject",200),JdbcWrites.required(b,"category",80),priority,JdbcWrites.required(b,"message",10000));return ApiResponse.ok("Ticket created",Map.of("id",id));}
+  @PatchMapping("/tickets/{id}") public ApiResponse<String> status(@PathVariable long id,@RequestBody Map<String,Object>b){CurrentUser.requireRoles("THEATRE_MANAGER","TICKET_STAFF","OPS_STAFF","SUPPORT_STAFF");String status=JdbcWrites.text(b,"status");if(!List.of("open","in_progress","resolved").contains(status))throw new BadRequestException("Invalid ticket status.");JdbcWrites.found(db.update("UPDATE support_tickets SET status=? WHERE ticket_id=?",status,id));return ApiResponse.ok("Ticket status saved","");}
+- @PutMapping("/tickets/{id}") public ApiResponse<String> edit(@PathVariable long id,@RequestBody Map<String,Object>b){access(id);JdbcWrites.found(db.update("UPDATE support_tickets SET subject=?,message=? WHERE ticket_id=?",JdbcWrites.required(b,"subject",200),JdbcWrites.required(b,"message",10000),id));return ApiResponse.ok("Ticket updated","");}
++ @PutMapping("/tickets/{id}") public ApiResponse<String> edit(@PathVariable long id,@RequestBody Map<String,Object>b){
++  var ticket=JdbcWrites.one(db,"SELECT user_id FROM support_tickets WHERE ticket_id=?",id);
++  CurrentUser.owner(((Number)ticket.get("user_id")).longValue());
++  String priority=JdbcWrites.required(b,"priority",20);
++  if(!List.of("low","medium","high").contains(priority))throw new BadRequestException("Invalid priority.");
++  int updated=db.update("UPDATE support_tickets SET subject=?,message=?,category=?,priority=? WHERE ticket_id=? AND user_id=? AND created_at<=CURRENT_TIMESTAMP AND DATEADD(minute,30,created_at)>CURRENT_TIMESTAMP",JdbcWrites.required(b,"subject",200),JdbcWrites.required(b,"message",10000),JdbcWrites.required(b,"category",80),priority,id,CurrentUser.id());
++  if(updated==0)throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN,"The 30-minute editing period has ended. You can still delete this ticket.");
++  return ApiResponse.ok("Ticket updated","");
++ }
+  @DeleteMapping("/tickets/{id}") public ApiResponse<String> delete(@PathVariable long id){access(id);db.update("DELETE FROM support_tickets WHERE ticket_id=?",id);return ApiResponse.ok("Ticket deleted","");}
+  @GetMapping("/tickets/{id}/replies") public ApiResponse<List<Map<String,Object>>> replies(@PathVariable long id){access(id);return ApiResponse.ok("Replies",db.queryForList("SELECT reply_id AS id,message,created_at AS createdAt FROM support_replies WHERE ticket_id=? ORDER BY reply_id",id));}
+  @PostMapping("/tickets/{id}/replies") public ApiResponse<String> reply(@PathVariable long id,@RequestBody Map<String,Object>b){access(id);db.update("INSERT INTO support_replies(ticket_id,user_id,message) VALUES(?,?,?)",id,CurrentUser.id(),JdbcWrites.required(b,"message",10000));return ApiResponse.ok("Reply saved","");}
+--- a/backend/src/main/java/com/moviereservation/modules/theatre/controller/TheatreController.java
++++ b/backend/src/main/java/com/moviereservation/modules/theatre/controller/TheatreController.java
+@@ -110,10 +110,28 @@
+         return ApiResponse.ok("Seat layout",jdbcTemplate.queryForList("SELECT seat_id AS id,row_char AS [row],col_num AS number,LOWER(tier) AS category,LOWER(status) AS status,base_price AS price FROM seats WHERE hall_id=? ORDER BY row_char,col_num",id));
+     }
+     @PutMapping("/api/halls/{id}")
++    @org.springframework.transaction.annotation.Transactional(isolation=org.springframework.transaction.annotation.Isolation.SERIALIZABLE)
+     public ApiResponse<String> edit(@PathVariable long id,@RequestBody Map<String,Object>b){
+-        var hall=com.moviereservation.common.JdbcWrites.one(jdbcTemplate,"SELECT total_rows,total_cols FROM screen_halls WHERE hall_id=?",id);
+-        if(Integer.parseInt(b.get("totalRows").toString())!=((Number)hall.get("total_rows")).intValue() || Integer.parseInt(b.get("totalCols").toString())!=((Number)hall.get("total_cols")).intValue())throw new IllegalArgumentException("Create a new hall for a different grid size; existing seat IDs must remain stable.");
+-        jdbcTemplate.update("UPDATE screen_halls SET hall_name=?,screen_type=?,theatre_id=? WHERE hall_id=?",b.get("name"),b.get("screenType"),b.get("theatreId"),id);
++        var hall=com.moviereservation.common.JdbcWrites.one(jdbcTemplate,"SELECT total_rows,total_cols,theatre_id FROM screen_halls WITH (UPDLOCK,HOLDLOCK) WHERE hall_id=?",id);
++        String name=com.moviereservation.common.JdbcWrites.required(b,"name",80);
++        String screen=com.moviereservation.common.JdbcWrites.required(b,"screenType",50);
++        int rows=Integer.parseInt(b.get("totalRows").toString()),cols=Integer.parseInt(b.get("totalCols").toString());
++        long theatre=Long.parseLong(b.get("theatreId").toString());
++        if(rows<1 || rows>26 || cols<1 || cols>40)throw new IllegalArgumentException("Rows must be 1–26 and columns 1–40.");
++        boolean resize=rows!=((Number)hall.get("total_rows")).intValue() || cols!=((Number)hall.get("total_cols")).intValue();
++        boolean move=theatre!=((Number)hall.get("theatre_id")).longValue();
++        if((resize || move) && jdbcTemplate.queryForObject("SELECT COUNT(*) FROM shows WHERE hall_id=?",Integer.class,id)>0)
++            throw new com.moviereservation.common.exception.BadRequestException("A hall with scheduled shows cannot change theatre or capacity. Its name and screen type can still be edited.");
++        if(resize){
++            jdbcTemplate.update("DELETE FROM seats WHERE hall_id=? AND (row_char>? OR col_num>?)",id,String.valueOf((char)('A'+rows-1)),cols);
++            for(int r=0;r<rows;r++)for(int c=1;c<=cols;c++){
++                String row=String.valueOf((char)('A'+r));
++                String tier=r==rows-1?"VIP":r>=rows-2?"PREMIUM":"REGULAR";
++                double price=tier.equals("VIP")?2100:tier.equals("PREMIUM")?1350:850;
++                jdbcTemplate.update("INSERT INTO seats(hall_id,seat_number,row_char,col_num,tier,base_price) SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM seats WHERE hall_id=? AND row_char=? AND col_num=?)",id,row+c,row,c,tier,price,id,row,c);
++            }
++        }
++        jdbcTemplate.update("UPDATE screen_halls SET hall_name=?,screen_type=?,theatre_id=?,total_rows=?,total_cols=?,seating_capacity=? WHERE hall_id=?",name,screen,theatre,rows,cols,rows*cols,id);
+         return ApiResponse.ok("Hall updated","");
+     }
+     @PutMapping("/api/halls/{id}/seats")
+--- a/backend/src/main/resources/migration-targeted-features.sql
++++ b/backend/src/main/resources/migration-targeted-features.sql
+@@ -0,0 +1,24 @@
++-- Repeatable upgrade for streaming purchases. No existing rows are deleted.
++-- Decimal precision preserves requested ticket prices across refreshes and seat edits.
++ALTER TABLE shows ALTER COLUMN price_multiplier DECIMAL(12,6) NULL;
++IF COL_LENGTH('movies','streaming_price') IS NULL
++ ALTER TABLE movies ADD streaming_price DECIMAL(10,2) NULL;
++-- NULL means staff have not set a streaming price; purchasing is disabled until configured.
++IF OBJECT_ID('streaming_purchases','U') IS NULL
++ CREATE TABLE streaming_purchases (
++  purchase_id BIGINT IDENTITY(1,1) PRIMARY KEY,
++  user_id BIGINT NOT NULL, movie_id BIGINT NOT NULL,
++  created_at DATETIME2 NOT NULL DEFAULT CURRENT_TIMESTAMP,
++  CONSTRAINT uk_stream_purchase UNIQUE(user_id,movie_id),
++  CONSTRAINT fk_stream_purchase_user FOREIGN KEY(user_id) REFERENCES users(user_id),
++  CONSTRAINT fk_stream_purchase_movie FOREIGN KEY(movie_id) REFERENCES movies(movie_id)
++ );
++ALTER TABLE payments ALTER COLUMN booking_id BIGINT NULL;
++IF COL_LENGTH('payments','streaming_purchase_id') IS NULL
++ ALTER TABLE payments ADD streaming_purchase_id BIGINT NULL
++ CONSTRAINT fk_payment_stream_purchase FOREIGN KEY REFERENCES streaming_purchases(purchase_id);
++IF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE name='ck_payment_target')
++ ALTER TABLE payments ADD CONSTRAINT ck_payment_target CHECK (
++  (booking_id IS NOT NULL AND streaming_purchase_id IS NULL) OR
++  (booking_id IS NULL AND streaming_purchase_id IS NOT NULL)
++ );
+--- a/backend/src/test/java/com/moviereservation/TargetedFeatureTest.java
++++ b/backend/src/test/java/com/moviereservation/TargetedFeatureTest.java
+@@ -0,0 +1,72 @@
++package com.moviereservation;
++
++import com.moviereservation.common.MediaUrls;
++import com.moviereservation.modules.streaming.repository.StreamingPurchaseRepository;
++import com.moviereservation.modules.streaming.service.StreamingAccessService;
++import com.moviereservation.modules.payment.service.impl.PaymentServiceImpl;
++import com.moviereservation.modules.payment.repository.PaymentRepository;
++import com.moviereservation.modules.payment.model.*;
++import com.moviereservation.modules.payment.dto.*;
++import com.moviereservation.modules.booking.repository.BookingRepository;
++import com.moviereservation.common.exception.BadRequestException;
++import org.junit.jupiter.api.Test;
++import org.springframework.web.server.ResponseStatusException;
++import org.mockito.ArgumentCaptor;
++import java.math.BigDecimal;
++import java.util.*;
++import static org.junit.jupiter.api.Assertions.*;
++import static org.mockito.Mockito.*;
++
++class TargetedFeatureTest {
++ @Test void validatesMediaWithoutFetchingExternalContent(){
++  assertEquals("",MediaUrls.optional(null));
++  assertEquals("",MediaUrls.optional("  "));
++  assertEquals("https://www.youtube.com/watch?v=abc",MediaUrls.optional("https://www.youtube.com/watch?v=abc"));
++  for(String url:List.of("javascript:alert(1)","data:text/html,bad","file:///tmp/movie","https://user:password@example.com/x","not a url","https://example.com/"+"x".repeat(500)))assertThrows(IllegalArgumentException.class,()->MediaUrls.optional(url));
++ }
++ @Test void missingPurchaseDeniesAccess(){
++  var repo=mock(StreamingPurchaseRepository.class);var access=new StreamingAccessService(repo);
++  assertEquals(403,assertThrows(ResponseStatusException.class,()->access.requirePurchase(9,10)).getStatusCode().value());
++  when(repo.purchased(9,10)).thenReturn(true);assertDoesNotThrow(()->access.requirePurchase(9,10));
++  assertThrows(ResponseStatusException.class,()->access.requirePurchase(8,10));
++ }
++ @Test void placeholderMediaCannotBeSold(){
++  assertFalse(StreamingAccessService.playable(null));assertFalse(StreamingAccessService.playable("https://cdn.cineverse.com/movie.mp4"));
++  assertFalse(StreamingAccessService.playable("javascript:bad"));assertTrue(StreamingAccessService.playable("https://example.com/movie.mp4"));
++ }
++ @Test void demoCardUsesServerPriceAndRecordsApprovedPayment(){
++  var payments=mock(PaymentRepository.class);var purchases=mock(StreamingPurchaseRepository.class);
++  when(purchases.movie(10)).thenReturn(Map.of("streamable",true,"streaming_price",new BigDecimal("1200.00"),"media_url","https://example.com/test.mp4"));
++  when(purchases.lockPurchase(9,10)).thenReturn(30L);when(purchases.status(9,10)).thenReturn("NOT_PURCHASED");when(payments.createPayment(any())).thenReturn(40L);
++  var service=new PaymentServiceImpl(payments,mock(BookingRepository.class),purchases);
++  var request=new CheckoutPaymentRequest();request.setPaymentMethod(PaymentMethod.ONLINE_CARD);request.setAmount(BigDecimal.ONE);request.setBookingId(999L);
++  assertEquals(true,service.purchaseStreaming(9,10,request).get("purchased"));
++  var captured=ArgumentCaptor.forClass(Payment.class);verify(payments).createPayment(captured.capture());
++  assertEquals(new BigDecimal("1200.00"),captured.getValue().getAmount());assertEquals(30L,captured.getValue().getStreamingPurchaseId());assertNull(captured.getValue().getBookingId());assertEquals(PaymentStatus.APPROVED,captured.getValue().getPaymentStatus());
++ }
++ @Test void pendingOrApprovedPurchaseDoesNotCreateAnotherPayment(){
++  for(String status:List.of("PENDING","APPROVED")){
++   var payments=mock(PaymentRepository.class);var purchases=mock(StreamingPurchaseRepository.class);
++   when(purchases.movie(10)).thenReturn(Map.of());when(purchases.lockPurchase(9,10)).thenReturn(30L);when(purchases.status(9,10)).thenReturn(status);
++   var service=new PaymentServiceImpl(payments,mock(BookingRepository.class),purchases);
++   assertEquals(status,service.purchaseStreaming(9,10,new CheckoutPaymentRequest()).get("status"));verifyNoInteractions(payments);
++  }
++ }
++ @Test void receiptStaysPendingAndRequiresValidReceipt(){
++  var payments=mock(PaymentRepository.class);var purchases=mock(StreamingPurchaseRepository.class);
++  when(purchases.movie(10)).thenReturn(Map.of("streamable",true,"streaming_price",BigDecimal.TEN,"media_url","https://example.com/test.mp4"));
++  when(purchases.lockPurchase(9,10)).thenReturn(30L);when(purchases.status(9,10)).thenReturn("NOT_PURCHASED");when(payments.createPayment(any())).thenReturn(40L);
++  var service=new PaymentServiceImpl(payments,mock(BookingRepository.class),purchases);
++  var request=new CheckoutPaymentRequest();request.setPaymentMethod(PaymentMethod.BANK_SLIP);
++  assertThrows(BadRequestException.class,()->service.purchaseStreaming(9,10,request));
++  request.setSlipImageUrl("data:image/png;base64,aGVsbG8=");assertEquals(false,service.purchaseStreaming(9,10,request).get("purchased"));
++  var captured=ArgumentCaptor.forClass(Payment.class);verify(payments).createPayment(captured.capture());assertEquals(PaymentStatus.PENDING,captured.getValue().getPaymentStatus());
++ }
++ @Test void approvingStreamingDoesNotModifyBookings(){
++  var payments=mock(PaymentRepository.class);var bookings=mock(BookingRepository.class);
++  when(payments.findById(40L)).thenReturn(Optional.of(Payment.builder().paymentId(40L).streamingPurchaseId(30L).paymentStatus(PaymentStatus.PENDING).paymentMethod(PaymentMethod.BANK_SLIP).amount(BigDecimal.TEN).build()));
++  var service=new PaymentServiceImpl(payments,bookings,mock(StreamingPurchaseRepository.class));
++  var request=new VerifyPaymentRequest();request.setPaymentId(40L);request.setStaffUserId(2L);request.setStatus(PaymentStatus.APPROVED);
++  assertEquals(PaymentStatus.APPROVED,service.verifyPayment(request).getPaymentStatus());verify(payments).updatePaymentStatus(40L,PaymentStatus.APPROVED,2L);verifyNoInteractions(bookings);
++ }
++}
+--- a/backend/src/test/java/com/moviereservation/TargetedSqlServerTest.java
++++ b/backend/src/test/java/com/moviereservation/TargetedSqlServerTest.java
+@@ -0,0 +1,118 @@
++package com.moviereservation;
++
++import com.fasterxml.jackson.databind.*;
++import com.moviereservation.common.JdbcWrites;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.boot.test.web.server.LocalServerPort;
++import org.springframework.jdbc.core.JdbcTemplate;
++import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
++import org.springframework.core.io.ClassPathResource;
++import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
++import org.springframework.test.context.DynamicPropertyRegistry;
++import org.springframework.test.context.DynamicPropertySource;
++import javax.sql.DataSource;
++import java.net.*;
++import java.net.http.*;
++import java.time.*;
++import java.util.*;
++import static org.junit.jupiter.api.Assertions.*;
++
++/** Opt-in HTTP + real SQL Server tests. Never run this against the working database. */
++@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT)
++@EnabledIfEnvironmentVariable(named="TEST_DB_URL",matches=".+")
++class TargetedSqlServerTest {
++ @LocalServerPort int port;
++ @Autowired JdbcTemplate db;
++ @Autowired DataSource source;
++ final ObjectMapper json=new ObjectMapper();
++ @DynamicPropertySource static void database(DynamicPropertyRegistry p){
++  String url=System.getenv("TEST_DB_URL");
++  if(url==null || !url.toLowerCase().contains("databasename=movie_reservation_test;"))throw new IllegalArgumentException("Use a separate database named movie_reservation_test; never the working database.");
++  p.add("spring.datasource.url",()->url);
++  p.add("spring.datasource.username",()->System.getenv().getOrDefault("TEST_DB_USERNAME","sa"));
++  p.add("spring.datasource.password",()->System.getenv("TEST_DB_PASSWORD"));
++ }
++ HttpClient client(){return HttpClient.newBuilder().cookieHandler(new CookieManager(null,CookiePolicy.ACCEPT_ALL)).build();}
++ JsonNode call(HttpClient c,String method,String path,Object body,int status)throws Exception{
++  var request=HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/api"+path)).header("Content-Type","application/json").method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build();
++  var response=c.send(request,HttpResponse.BodyHandlers.ofString());
++  assertEquals(status,response.statusCode(),method+" "+path+": "+response.body());return json.readTree(response.body()).path("data");
++ }
++ @Test void completeTargetedFlowsAndReservationRegression()throws Exception{
++  String suffix=UUID.randomUUID().toString().substring(0,8),password="TestOnly-42!";
++  var staff=client();var customer=client();var other=client();var guest=client();
++  for(String name:List.of("manager","customer","other"))call(guest,"POST","/auth/register/customer",Map.of("name",name,"email",name+suffix+"@example.test","password",password,"phoneNumber","0771234567","preferredGenres","Drama"),201);
++  db.update("UPDATE users SET role='THEATRE_MANAGER' WHERE email=?","manager"+suffix+"@example.test");
++  call(staff,"POST","/auth/login",Map.of("email","manager"+suffix+"@example.test","password",password),200);
++  call(customer,"POST","/auth/login",Map.of("email","customer"+suffix+"@example.test","password",password),200);
++  call(other,"POST","/auth/login",Map.of("email","other"+suffix+"@example.test","password",password),200);
++  long uid=db.queryForObject("SELECT user_id FROM users WHERE email=?",Long.class,"customer"+suffix+"@example.test");
++  long theatre=db.queryForObject("SELECT TOP 1 theatre_id FROM theatres",Long.class);
++  var hall=new HashMap<String,Object>(Map.of("name","Test hall "+suffix,"theatreId",theatre,"totalRows",4,"totalCols",4,"screenType","2D"));
++  long hallId=call(staff,"POST","/halls",hall,201).path("id").asLong();
++  long seat=db.queryForObject("SELECT MIN(seat_id) FROM seats WHERE hall_id=?",Long.class,hallId);
++  hall.put("name","Updated hall "+suffix);hall.put("totalCols",5);call(staff,"PUT","/halls/"+hallId,hall,200);
++  assertEquals(20,db.queryForObject("SELECT seating_capacity FROM screen_halls WHERE hall_id=?",Integer.class,hallId));
++  assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM seats WHERE seat_id=? AND hall_id=?",Integer.class,seat,hallId));
++  call(customer,"PUT","/halls/"+hallId,hall,403);
++  var movie=new HashMap<String,Object>(Map.of("title","Test movie "+suffix,"synopsis","Test description","genre","Drama","durationMins",90,"releaseDate","2026-01-01","language","English","certificate","PG","streamable",true,"streamingPrice",500));
++  long mid=call(staff,"POST","/movies",movie,201).path("id").asLong();
++  assertTrue(call(guest,"GET","/movies/"+mid,null,200).path("posterUrl").asText("").isEmpty());
++  movie.put("posterUrl","https://example.com/poster.jpg");movie.put("trailerUrl","https://www.youtube.com/watch?v=example");call(staff,"PUT","/movies/"+mid,movie,200);
++  assertEquals(movie.get("trailerUrl"),db.queryForObject("SELECT trailer_url FROM movies WHERE movie_id=?",String.class,mid));
++  movie.put("trailerUrl","javascript:alert(1)");call(staff,"PUT","/movies/"+mid,movie,400);movie.put("trailerUrl","https://www.youtube.com/watch?v=example");
++  String date=LocalDate.now().plusDays(10).toString();
++  var show=new HashMap<String,Object>(Map.of("movieId",mid,"hallId",hallId,"date",date,"startTime","12:00","endTime","14:00","priceMultiplier",1));
++  long sid=call(staff,"POST","/showtimes",show,201).path("id").asLong();
++  show.put("startTime","15:00");show.put("endTime","17:00");show.put("priceMultiplier",1.5);call(staff,"PUT","/showtimes/"+sid,show,200);
++  assertEquals(15,db.queryForObject("SELECT DATEPART(hour,start_time) FROM shows WHERE show_id=?",Integer.class,sid));
++  assertEquals(0,new java.math.BigDecimal("1275.00").compareTo(db.queryForObject("SELECT MIN(price) FROM show_seats WHERE show_id=?",java.math.BigDecimal.class,sid)));
++  call(customer,"PUT","/showtimes/"+sid,show,403);call(staff,"POST","/showtimes",show,400);
++  hall.put("totalRows",5);call(staff,"PUT","/halls/"+hallId,hall,400);hall.put("totalRows",4);call(staff,"PUT","/halls/"+hallId,hall,200);
++  var ticket=new HashMap<String,Object>(Map.of("subject","Issue","category","Other","priority","low","message","Initial message"));
++  long tid=call(customer,"POST","/support/tickets",ticket,200).path("id").asLong();
++  ticket.put("subject","Updated issue");call(customer,"PUT","/support/tickets/"+tid,ticket,200);
++  assertEquals("Updated issue",db.queryForObject("SELECT subject FROM support_tickets WHERE ticket_id=?",String.class,tid));
++  call(other,"PUT","/support/tickets/"+tid,ticket,403);call(other,"DELETE","/support/tickets/"+tid,null,403);
++  // Test both sides of the boundary without waiting; only this test-created row changes.
++  db.update("UPDATE support_tickets SET created_at=DATEADD(second,-1790,CURRENT_TIMESTAMP) WHERE ticket_id=?",tid);call(customer,"PUT","/support/tickets/"+tid,ticket,200);
++  db.update("UPDATE support_tickets SET created_at=DATEADD(minute,-30,CURRENT_TIMESTAMP) WHERE ticket_id=?",tid);call(customer,"PUT","/support/tickets/"+tid,ticket,403);
++  call(customer,"DELETE","/support/tickets/"+tid,null,200);assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM support_tickets WHERE ticket_id=?",Integer.class,tid));
++  call(guest,"GET","/stream/"+mid,null,401);call(customer,"GET","/stream/"+mid,null,403);
++  call(customer,"POST","/streaming/download",Map.of("movieId",mid,"qualityTier","Source"),403);
++  call(customer,"POST","/stream/"+mid+"/progress",Map.of("seconds",60),403);
++  // A URL fixture tests API authorization only; this is not a real media playback test.
++  db.update("INSERT INTO media_streams(movie_id,stream_url) VALUES(?,?)",mid,"https://example.com/test-video.mp4");
++  assertFalse(call(customer,"GET","/stream/"+mid+"/access",null,200).path("purchased").asBoolean());
++  var paid=call(customer,"POST","/payments/streaming/"+mid,Map.of("paymentMethod","ONLINE_CARD","amount",1,"userId",999),200);
++  assertTrue(paid.path("purchased").asBoolean());
++  long paymentId=paid.path("paymentId").asLong();
++  assertEquals(0,new java.math.BigDecimal("500").compareTo(db.queryForObject("SELECT amount FROM payments WHERE payment_id=?",java.math.BigDecimal.class,paymentId)));
++  call(customer,"POST","/payments/streaming/"+mid,Map.of("paymentMethod","ONLINE_CARD"),200);
++  assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM payments p JOIN streaming_purchases sp ON sp.purchase_id=p.streaming_purchase_id WHERE sp.user_id=? AND sp.movie_id=?",Integer.class,uid,mid));
++  call(customer,"GET","/stream/"+mid,null,200);call(customer,"POST","/streaming/download",Map.of("movieId",mid,"qualityTier","Source"),200);
++  call(customer,"POST","/stream/"+mid+"/progress",Map.of("seconds",60),200);
++  call(customer,"POST","/auth/logout",null,200);call(customer,"GET","/stream/"+mid,null,401);
++  call(customer,"POST","/auth/login",Map.of("email","customer"+suffix+"@example.test","password",password),200);assertTrue(call(customer,"GET","/stream/"+mid+"/access",null,200).path("purchased").asBoolean());
++  call(other,"GET","/stream/"+mid,null,403);
++  var slip=call(other,"POST","/payments/streaming/"+mid,Map.of("paymentMethod","BANK_SLIP","slipImageUrl","data:image/png;base64,aGVsbG8="),200);long slipId=slip.path("paymentId").asLong();
++  call(other,"GET","/stream/"+mid,null,403);call(other,"POST","/streaming/download",Map.of("movieId",mid),403);
++  call(other,"PUT","/counter/slips/"+slipId+"/verify",Map.of("status","APPROVED"),403);
++  assertTrue(call(staff,"GET","/counter/slips/pending",null,200).toString().contains("Online streaming"));
++  call(staff,"PUT","/counter/slips/"+slipId+"/verify",Map.of("status","REJECTED"),200);call(other,"GET","/stream/"+mid,null,403);
++  slip=call(other,"POST","/payments/streaming/"+mid,Map.of("paymentMethod","BANK_SLIP","slipImageUrl","data:image/png;base64,aGVsbG8="),200);slipId=slip.path("paymentId").asLong();
++  call(staff,"PUT","/counter/slips/"+slipId+"/verify",Map.of("status","APPROVED"),200);call(other,"GET","/stream/"+mid,null,200);
++  call(staff,"PUT","/counter/slips/"+slipId+"/verify",Map.of("status","APPROVED"),400);
++  // Existing cinema payment still points to a booking; no streaming target.
++  var booking=call(customer,"POST","/bookings/reserve",Map.of("userId",uid,"showId",sid,"seatIds",List.of(seat),"paymentMethod","ONLINE_CARD"),201);
++  assertTrue(booking.path("bookingId").asLong()>0);call(staff,"PUT","/showtimes/"+sid,show,400);
++  long review=call(customer,"POST","/movies/"+mid+"/reviews",Map.of("rating",5,"title","Test","body","Saved review"),200).path("id").asLong();
++  call(customer,"PUT","/reviews/"+review,Map.of("rating",4,"title","Updated","body","Updated review"),200);call(customer,"DELETE","/reviews/"+review,null,200);
++  // Repeat migration: successful purchases and linked payment rows must survive.
++  new ResourceDatabasePopulator(new ClassPathResource("migration-targeted-features.sql")).execute(source);
++  assertTrue(call(customer,"GET","/stream/"+mid+"/access",null,200).path("purchased").asBoolean());
++ }
++}
+--- a/cinema-connect/src/components/CheckoutPayment.tsx
++++ b/cinema-connect/src/components/CheckoutPayment.tsx
+@@ -30,6 +30,7 @@
+ import { cn } from "@/lib/utils";
+ 
+ interface CheckoutPaymentProps {
++  purchaseKind?: "booking" | "streaming";
+   totalAmount: number;
+   onPaymentSuccess: (details: {
+     method: "card" | "bank_slip";
+@@ -48,6 +49,7 @@
+ 
+ export function CheckoutPayment({
+   totalAmount,
++  purchaseKind = "booking",
+   onPaymentSuccess,
+   bookingSummary,
+ }: CheckoutPaymentProps) {
+@@ -110,7 +112,7 @@
+ 
+   const handlePay = async () => {
+     if (!policyAgreed) {
+-      toast.error("Please acknowledge the Cancellation & Refund Policy to proceed.");
++      toast.error("Please acknowledge the purchase terms to proceed.");
+       return;
+     }
+ 
+@@ -139,7 +141,7 @@
+         transactionReference: transferRef,
+       });
+     } catch (e: any) {
+-      toast.error(e.message || "Booking could not be saved.");
++      toast.error(e.message || "Payment could not be saved.");
+     } finally {
+       setProcessing(false);
+     }
+@@ -357,7 +359,7 @@
+       )}
+ 
+       {/* DYNAMIC CANCELLATION & REFUND POLICY MODAL / CHECKBOX */}
+-      <div className="rounded-xl border border-cyan-500/20 bg-cyan-950/20 p-4 space-y-3">
++      {purchaseKind === "streaming" ? <label className="flex gap-3 text-sm"><input type="checkbox" checked={policyAgreed} onChange={e => setPolicyAgreed(e.target.checked)} /> I understand this is a demo purchase for streaming and downloading this movie. No real payment is processed; bank receipts require staff approval.</label> : <div className="rounded-xl border border-cyan-500/20 bg-cyan-950/20 p-4 space-y-3">
+         <div className="flex items-start gap-3">
+           <input
+             type="checkbox"
+@@ -393,7 +395,7 @@
+             <span>&lt;4h: Non-refundable</span>
+           </div>
+         </div>
+-      </div>
++      </div>}
+ 
+       {/* PAY / CONFIRM BUTTON */}
+       <Button
+--- a/cinema-connect/src/components/MovieCard.jsx
++++ b/cinema-connect/src/components/MovieCard.jsx
+@@ -1,4 +1,5 @@
+ import React from 'react';
++import { mediaUrl } from '@/lib/media-url';
+ import {
+   Star,
+   Ticket,
+@@ -38,7 +39,9 @@
+       {/* POSTER & TOP OVERLAYS */}
+       <div className="relative aspect-[2/3] overflow-hidden bg-slate-900">
+         <img
+-          src={movie.poster || movie.posterUrl || 'https://images.unsplash.com/photo-1534447677768-be436bb09401?auto=format&fit=crop&w=600&q=80'}
++          src={mediaUrl(movie.poster || movie.posterUrl) || undefined}
++          onLoad={e => {e.currentTarget.style.visibility='visible';}}
++          onError={e => {e.currentTarget.style.visibility='hidden';}}
+           alt={movie.title}
+           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+           loading="lazy"
+--- a/cinema-connect/src/components/MoviePoster.tsx
++++ b/cinema-connect/src/components/MoviePoster.tsx
+@@ -1,42 +1,42 @@
+-import { cn } from "@/lib/utils";
+-import type { Movie } from "@/lib/mock-data";
+-
+-/**
+- * Poster placeholder rendered from the movie's stored hue so the catalogue
+- * looks consistent without shipping artwork. Swap for <img src={movie.posterUrl}/>
+- * once the backend serves poster paths.
+- */
+-export function MoviePoster({
+-  movie,
+-  className,
+-  ratio = "aspect-[2/3]",
+-}: {
+-  movie: Movie;
+-  className?: string | undefined;
+-  ratio?: string | undefined;
+-}) {
+-  return (
+-    <div
+-      className={cn(
+-        "relative isolate overflow-hidden rounded-lg border border-border",
+-        ratio,
+-        className,
+-      )}
+-      style={{
+-        backgroundImage: `radial-gradient(120% 80% at 20% 0%, oklch(0.55 0.16 ${movie.hue}) 0%, oklch(0.22 0.06 ${movie.hue}) 55%, oklch(0.15 0.02 275) 100%)`,
+-      }}
+-      role="img"
+-      aria-label={`${movie.title} poster artwork`}
+-    >
+-      <div className="absolute inset-0 opacity-40 mix-blend-overlay [background-image:repeating-linear-gradient(115deg,transparent_0_14px,oklch(1_0_0/0.08)_14px_16px)]" />
+-      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-background/95 to-transparent p-3">
+-        <p className="font-display text-lg leading-none text-foreground">
+-          {movie.title}
+-        </p>
+-        <p className="mt-1 text-[11px] uppercase tracking-widest text-muted-foreground">
+-          {movie.genre} · {movie.language}
+-        </p>
+-      </div>
+-    </div>
+-  );
+-}
++import { useState } from "react";
++import { mediaUrl } from "@/lib/media-url";
++import { cn } from "@/lib/utils";
++import type { Movie } from "@/lib/mock-data";
++
++export function MoviePoster({
++  movie,
++  className,
++  ratio = "aspect-[2/3]",
++}: {
++  movie: Movie;
++  className?: string | undefined;
++  ratio?: string | undefined;
++}) {
++  const [failedUrl, setFailedUrl] = useState("");
++  const poster = mediaUrl(movie.posterUrl);
++  return (
++    <div
++      className={cn(
++        "relative isolate overflow-hidden rounded-lg border border-border",
++        ratio,
++        className,
++      )}
++      style={{
++        backgroundImage: `radial-gradient(120% 80% at 20% 0%, oklch(0.55 0.16 ${movie.hue}) 0%, oklch(0.22 0.06 ${movie.hue}) 55%, oklch(0.15 0.02 275) 100%)`,
++      }}
++      role="img"
++      aria-label={`${movie.title} poster artwork`}
++    >
++      {poster && failedUrl !== poster && <img src={poster} alt="" className="absolute inset-0 h-full w-full object-cover" loading="lazy" onError={() => setFailedUrl(poster)} />}
++      <div className="absolute inset-0 opacity-40 mix-blend-overlay [background-image:repeating-linear-gradient(115deg,transparent_0_14px,oklch(1_0_0/0.08)_14px_16px)]" />
++      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-background/95 to-transparent p-3">
++        <p className="font-display text-lg leading-none text-foreground">
++          {movie.title}
++        </p>
++        <p className="mt-1 text-[11px] uppercase tracking-widest text-muted-foreground">
++          {movie.genre} · {movie.language}
++        </p>
++      </div>
++    </div>
++  );
++}
+--- a/cinema-connect/src/components/PersonalizedRecommendationsSection.jsx
++++ b/cinema-connect/src/components/PersonalizedRecommendationsSection.jsx
+@@ -1,3 +1,4 @@
++import { mediaUrl } from "@/lib/media-url";
+ import React, { useState, useRef } from "react";
+ import { useApp } from "../context/AppContext";
+ import {
+@@ -25,9 +26,10 @@
+   onBookMovie,
+   onStreamMovie,
+ }) {
+-  const { user } = useApp();
++  const { user, movies } = useApp();
+   const [selectedFeedbackMovie, setSelectedFeedbackMovie] = useState(null);
+   const [activeTrailerMovie, setActiveTrailerMovie] = useState(null);
++  const trailerUrl=mediaUrl(movies.find(m => m.id === String(activeTrailerMovie?.movieId ?? activeTrailerMovie?.id))?.trailerUrl);
+   const [isRefreshing, setIsRefreshing] = useState(false);
+ 
+   // Hook connecting directly to backend GET /api/customer/recommendations with auto-refresh
+@@ -368,18 +370,7 @@
+             </div>
+ 
+             <div className="aspect-video bg-black relative flex items-center justify-center">
+-              <video
+-                src="https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4"
+-                poster={
+-                  activeTrailerMovie.backdropUrl ||
+-                  activeTrailerMovie.backdrop ||
+-                  activeTrailerMovie.posterUrl ||
+-                  activeTrailerMovie.poster
+-                }
+-                controls
+-                autoPlay
+-                className="w-full h-full object-contain"
+-              />
++              {trailerUrl ? <a href={trailerUrl} target="_blank" rel="noopener noreferrer" className="rounded-xl bg-cyan-400 px-5 py-3 font-semibold text-slate-950">Watch this movie’s trailer</a> : <p className="text-slate-300">No trailer has been added for this movie.</p>}
+             </div>
+ 
+             <div className="p-4 bg-slate-950/90 flex items-center justify-between gap-4">
+--- a/cinema-connect/src/components/VideoPlayer.tsx
++++ b/cinema-connect/src/components/VideoPlayer.tsx
+@@ -47,9 +47,7 @@
+ const SPEEDS = ["0.5x", "1x", "1.25x", "1.5x", "2x"];
+ 
+ const DOWNLOAD_OPTIONS = [
+-  { quality: "1080p Full HD", size: "2.4 GB", resolution: "1920x1080", bitrate: "8.5 Mbps" },
+-  { quality: "720p HD", size: "1.2 GB", resolution: "1280x720", bitrate: "4.2 Mbps" },
+-  { quality: "480p SD", size: "650 MB", resolution: "854x480", bitrate: "1.8 Mbps" },
++  { quality: "Source", size: "Source file", resolution: "Original quality", bitrate: "Provider dependent" },
+ ];
+ 
+ function fmt(seconds: number) {
+@@ -86,10 +84,12 @@
+   const [mediaUrl, setMediaUrl] = useState("");
+   const [mediaError, setMediaError] = useState("");
+   useEffect(() => {
++    let active=true;setMediaUrl("");setMediaError("");
+     streamingService
+       .getStream(movieId)
+-      .then((r: any) => setMediaUrl(r.data.url))
+-      .catch((e: any) => setMediaError(e.message));
++      .then((r: any) => {if(active)setMediaUrl(r.data.url);})
++      .catch((e: any) => {if(active)setMediaError(e.message);});
++    return () => {active=false;};
+   }, [movieId]);
+   const duration = durationMins * 60;
+   const [playing, setPlaying] = useState(false);
+@@ -347,6 +347,7 @@
+             <Button
+               size="sm"
+               variant="outline"
++              disabled={!mediaUrl}
+               onClick={() => setDownloadModalOpen(true)}
+               className="text-xs gap-1.5 border-slate-700 bg-slate-900/60 hover:border-cyan-400 text-cyan-300"
+             >
+@@ -470,7 +471,7 @@
+                 </div>
+ 
+                 <p className="text-[11px] text-muted-foreground">
+-                  * Offline downloads remain playable for 30 days or 48 hours after playback starts.
++                  * Requires your approved streaming purchase. File availability and download behavior depend on the configured media provider.
+                 </p>
+               </div>
+             </DialogDescription>
+--- a/cinema-connect/src/context/AppContext.tsx
++++ b/cinema-connect/src/context/AppContext.tsx
+@@ -187,7 +187,8 @@
+       t.data.map((v: any) => ({
+         ...v,
+         id: String(v.id),
+-        createdAt: String(v.createdAt).slice(0, 10),
++        createdAt: String(v.createdAt),
++        editUntil: Date.now() + Math.max(0, Number(v.editRemainingMs ?? 0)),
+       })),
+     );
+   }
+@@ -427,6 +428,8 @@
+     removeHistory: (id: string) => mutate(() => streamingService.removeHistory(id)),
+     clearHistory: () => mutate(() => streamingService.clearHistory()),
+     saveProgress,
++    editTicket: (id: string, ticket: Partial<SupportTicket>) => mutate(() => supportService.updateTicket(id, ticket)),
++    deleteTicket: (id: string) => mutate(() => supportService.deleteTicket(id)),
+     addTicket: (ticket: SupportTicket) => mutate(() => supportService.createTicket(ticket)),
+     setTicketStatus: (id: string, status: SupportTicket["status"]) =>
+       mutate(() => supportService.updateStatus(id, status)),
+--- a/cinema-connect/src/lib/media-url.ts
++++ b/cinema-connect/src/lib/media-url.ts
+@@ -0,0 +1,7 @@
++export function mediaUrl(value?: string | null): string {
++  if (!value) return "";
++  try {
++    const url = new URL(value.trim());
++    return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password && value.trim().length <= 500 ? value.trim() : "";
++  } catch { return ""; }
++}
+--- a/cinema-connect/src/lib/mock-data.ts
++++ b/cinema-connect/src/lib/mock-data.ts
+@@ -15,6 +15,7 @@
+ }
+ 
+ export interface Movie {
++  streamingPrice?: number | null;
+   releaseDate?: string;
+   id: string;
+   title: string;
+@@ -46,6 +47,7 @@
+ }
+ 
+ export interface Showtime {
++  status?: string;
+   priceMultiplier?: number;
+   id: string;
+   movieId: string;
+@@ -91,6 +93,9 @@
+ }
+ 
+ export interface SupportTicket {
++  userId?: number;
++  editRemainingMs?: number;
++  editUntil?: number;
+   id: string;
+   subject: string;
+   category: string;
+--- a/cinema-connect/src/routes/movies.$movieId.tsx
++++ b/cinema-connect/src/routes/movies.$movieId.tsx
+@@ -1,3 +1,4 @@
++import { mediaUrl } from "@/lib/media-url";
+ import { movieService } from "@/services/api";
+ import { mapMovie } from "@/context/AppContext";
+ import { useMemo, useState } from "react";
+@@ -176,6 +177,7 @@
+           </div>
+           <p className="mt-5 max-w-2xl text-muted-foreground">{movie.synopsis}</p>
+ 
++          {mediaUrl(movie.trailerUrl) && <Button asChild variant="outline" className="mt-5 mr-3"><a href={mediaUrl(movie.trailerUrl)} target="_blank" rel="noopener noreferrer"><Play className="size-4" /> Watch trailer</a></Button>}
+           {movie.streamable && (
+             <Button asChild variant="outline" className="mt-5">
+               <Link to="/watch/$movieId" params={{ movieId: movie.id }}>
+--- a/cinema-connect/src/routes/staff.halls.tsx
++++ b/cinema-connect/src/routes/staff.halls.tsx
+@@ -1,7 +1,7 @@
+ import { theatreService } from "@/services/api";
+ import { useEffect, useMemo, useState } from "react";
+ import { createFileRoute } from "@tanstack/react-router";
+-import { LayoutGrid, Plus, Trash2 } from "lucide-react";
++import { LayoutGrid, Pencil, Plus, Trash2 } from "lucide-react";
+ import { toast } from "sonner";
+ import { Button } from "@/components/ui/button";
+ import { Input } from "@/components/ui/input";
+@@ -35,6 +35,8 @@
+ 
+ function StaffHalls() {
+   const { halls, theatres, saveHall, deleteHall } = useApp();
++  const [editingId, setEditingId] = useState<string | null>(null);
++  const [saving, setSaving] = useState(false);
+   const [selectedHallId, setSelectedHallId] = useState(halls[0]?.id ?? "");
+   const [brushIndex, setBrushIndex] = useState(0);
+   const [overrides, setOverrides] = useState<Record<string, Partial<Seat>>>({});
+@@ -59,7 +61,7 @@
+       .getLayout(hall.id)
+       .then((r: any) => setSeats(r.data.map((v: any) => ({ ...v, id: String(v.id) }))))
+       .catch((e: any) => toast.error(e.message));
+-  }, [hall?.id]);
++  }, [hall?.id, hall?.rows, hall?.cols]);
+   const paint = async (seat: Seat) => {
+     if (!hall) return;
+     const brush = BRUSHES[brushIndex]?.brush;
+@@ -79,11 +81,17 @@
+       toast.error("Give the hall a name.");
+       return;
+     }
+-    const id = `h${Date.now()}`;
+-    if (!(await saveHall({ ...draft, id }))) return;
++    if (saving) return;
++    if (!Number.isInteger(draft.rows) || !Number.isInteger(draft.cols) || draft.rows < 1 || draft.rows > 26 || draft.cols < 1 || draft.cols > 40) { toast.error("Use 1–26 rows and 1–40 seats per row."); return; }
++    const id = editingId ?? `h${Date.now()}`;
++    setSaving(true);
++    const saved = await saveHall({ ...draft, id });
++    setSaving(false);
++    if (!saved) return;
++    setEditingId(null);
+ 
+     setDraft({ ...draft, name: "" });
+-    toast.success(`${draft.name} created with ${draft.rows * draft.cols} seats`);
++    toast.success(`${draft.name} saved with ${draft.rows * draft.cols} seats`);
+   };
+ 
+   const counts = seats.reduce<Record<string, number>>((acc, seat) => {
+@@ -104,7 +112,7 @@
+         <div className="space-y-6">
+           <div className="rounded-xl border border-border bg-card p-5">
+             <h2 className="flex items-center gap-2 font-display text-2xl">
+-              <LayoutGrid className="size-5 text-primary" /> New hall
++              <LayoutGrid className="size-5 text-primary" /> {editingId ? "Edit hall" : "New hall"}
+             </h2>
+             <div className="mt-4 space-y-4">
+               <div className="space-y-2">
+@@ -120,7 +128,7 @@
+                 <Label>Theatre</Label>
+                 <Select
+                   value={draft.theatre}
+-                  onValueChange={(v) => setDraft({ ...draft, theatre: v })}
++                  onValueChange={(v) => setDraft({ ...draft, theatre: v, theatreId: theatres.find(t => t.name === v)!.id })}
+                 >
+                   <SelectTrigger>
+                     <SelectValue />
+@@ -141,7 +149,7 @@
+                     id="rows"
+                     type="number"
+                     min={1}
+-                    max={20}
++                    max={26}
+                     value={draft.rows}
+                     onChange={(e) => setDraft({ ...draft, rows: Number(e.target.value) })}
+                   />
+@@ -152,7 +160,7 @@
+                     id="cols"
+                     type="number"
+                     min={1}
+-                    max={24}
++                    max={40}
+                     value={draft.cols}
+                     onChange={(e) => setDraft({ ...draft, cols: Number(e.target.value) })}
+                   />
+@@ -166,9 +174,11 @@
+                   onChange={(e) => setDraft({ ...draft, screenType: e.target.value })}
+                 />
+               </div>
+-              <Button className="w-full" onClick={createHall}>
+-                <Plus className="size-4" /> Create hall
++              <p className="text-xs text-muted-foreground">Capacity: {draft.rows * draft.cols} seats. For halls with shows, only name and screen type can change.</p>
++              <Button className="w-full" disabled={saving} onClick={createHall}>
++                <Plus className="size-4" /> {saving ? "Saving…" : editingId ? "Save changes" : "Create hall"}
+               </Button>
++              {editingId && <Button variant="ghost" onClick={() => {setEditingId(null);setDraft({name:"",theatre:"",rows:8,cols:12,screenType:"2D Digital"});}}>Cancel edit</Button>}
+             </div>
+           </div>
+ 
+@@ -190,6 +200,7 @@
+                       {h.theatre} · {h.rows}×{h.cols} · {h.screenType}
+                     </p>
+                   </button>
++                  <Button size="icon" variant="ghost" aria-label={`Edit ${h.name}`} onClick={() => {setEditingId(h.id);setDraft({...h});window.scrollTo({top:0,behavior:"smooth"});}}><Pencil className="size-4" /></Button>
+                   <Button
+                     size="icon"
+                     variant="ghost"
+--- a/cinema-connect/src/routes/staff.index.tsx
++++ b/cinema-connect/src/routes/staff.index.tsx
+@@ -1,3 +1,5 @@
++import { useEffect, useState } from "react";
++import { paymentService } from "@/services/api";
+ import { toast } from "sonner";
+ import { createFileRoute, Link } from "@tanstack/react-router";
+ import {
+@@ -30,7 +32,20 @@
+   const { movies, showtimes, halls, bookings, tickets, promotions, role, verifyPayment } = useApp();
+ 
+   const confirmedBookings = bookings.filter((b) => b.status === "confirmed");
+-  const pendingSlips = bookings.filter((b) => b.status === "pending_verification");
++  const [pendingSlips,setPendingSlips] = useState<{paymentId:number;bookingId:number|null;transactionReference:string;movieTitle:string;hallName:string;amount:number;slipUrl:string;createdAt:string;customerName:string}[]>([]);
++  const [queueError,setQueueError] = useState("");
++  const [queueVersion,setQueueVersion] = useState(0);
++  const [reviewing,setReviewing] = useState<number|null>(null);
++  useEffect(() => {
++    let active=true;
++    paymentService.pending().then((r:any) => {if(active){setPendingSlips(r.data);setQueueError("");}}).catch((e:any) => {if(active)setQueueError(e.message);});
++    return () => {active=false;};
++  },[bookings,queueVersion]);
++  const review=async (id:number,status:string) => {
++    setReviewing(id);
++    if(await verifyPayment(id,status)){toast.success(status === "APPROVED" ? "Payment approved; access confirmed." : "Payment rejected.");setQueueVersion(v => v+1);}
++    setReviewing(null);
++  };
+   const revenue = confirmedBookings.reduce((sum, b) => sum + b.total, 0);
+   const openTickets = tickets.filter((t) => t.status !== "resolved").length;
+   const seatCount = halls.reduce((sum, h) => sum + h.rows * h.cols, 0);
+@@ -216,6 +231,7 @@
+         ))}
+       </div>
+ 
++      <div className="flex items-center gap-3"><Button variant="outline" onClick={() => setQueueVersion(v => v+1)}>Refresh payment queue</Button>{queueError && <p className="text-sm text-destructive">{queueError}</p>}</div>
+       {/* Pending Slip Verification Panel */}
+       {pendingSlips.length > 0 && (
+         <div className="glass-panel rounded-2xl border border-amber-500/30 p-5">
+@@ -226,47 +242,41 @@
+             <div>
+               <h2 className="font-semibold text-amber-300">Pending Bank Slip Verifications</h2>
+               <p className="text-xs text-muted-foreground">
+-                {pendingSlips.length} booking(s) awaiting payment confirmation
++                {pendingSlips.length} payment(s) awaiting confirmation (bookings and streaming)
+               </p>
+             </div>
+           </div>
+           <ul className="divide-y divide-white/5 space-y-1">
+             {pendingSlips.map((b) => (
+-              <li key={b.id} className="flex flex-wrap items-center gap-3 py-3">
++              <li key={b.paymentId} className="flex flex-wrap items-center gap-3 py-3">
+                 <span className="font-mono text-xs font-bold text-amber-300 shrink-0">
+-                  {b.reference}
+-                </span>
+-                <span className="text-sm text-foreground truncate min-w-0 flex-1">{b.hall}</span>
++                  {b.transactionReference}
++                </span>
++                <span className="text-sm text-foreground truncate min-w-0 flex-1">{b.movieTitle} · {b.hallName} · {b.customerName}</span>
+                 <span className="text-xs text-muted-foreground">
+-                  {b.date} · {b.time}
++                  {b.createdAt}
+                 </span>
+                 <span className="font-mono text-xs font-semibold text-white">
+-                  {formatLKR(b.total)}
++                  {formatLKR(b.amount)}
+                 </span>
+                 {b.slipUrl && (
+-                  <a href={b.slipUrl} download={`receipt-${b.id}`} className="text-xs underline">
++                  <a href={b.slipUrl} download={`receipt-${b.paymentId}`} className="text-xs underline">
+                     Download receipt
+                   </a>
+                 )}
+                 <Button
+                   size="sm"
+                   variant="destructive"
+-                  disabled={!b.paymentId}
+-                  onClick={async () => {
+-                    if (b.paymentId && (await verifyPayment(b.paymentId, "REJECTED")))
+-                      toast.success("Payment rejected; seats released.");
+-                  }}
++                  disabled={reviewing !== null || !["manager","counter"].includes(role)}
++                  onClick={() => void review(b.paymentId,"REJECTED")}
+                 >
+                   Reject
+                 </Button>
+                 <Button
+                   size="sm"
+                   className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5"
+-                  disabled={!b.paymentId}
+-                  onClick={async () => {
+-                    if (b.paymentId && (await verifyPayment(b.paymentId, "APPROVED")))
+-                      toast.success("Payment approved and booking confirmed.");
+-                  }}
++                  disabled={reviewing !== null || !["manager","counter"].includes(role)}
++                  onClick={() => void review(b.paymentId,"APPROVED")}
+                 >
+                   <CheckCircle2 className="size-3" /> Verify
+                 </Button>
+--- a/cinema-connect/src/routes/staff.movies.tsx
++++ b/cinema-connect/src/routes/staff.movies.tsx
+@@ -1,3 +1,4 @@
++import { mediaUrl } from "@/lib/media-url";
+ import { useState } from "react";
+ import { createFileRoute } from "@tanstack/react-router";
+ import { Pencil, Plus, Trash2 } from "lucide-react";
+@@ -80,6 +81,10 @@
+       toast.error("Title is required.");
+       return;
+     }
++    if ([draft.posterUrl, draft.trailerUrl].some(url => url?.trim() && !mediaUrl(url))) {
++      toast.error("Enter a valid http:// or https:// media URL (maximum 500 characters)."); return;
++    }
++    if (draft.streamingPrice != null && (!Number.isFinite(draft.streamingPrice) || draft.streamingPrice <= 0)) { toast.error("Set a positive streaming price."); return; }
+     if (!(await saveMovie({ ...draft, id: draft.id || `m${Date.now()}` }))) return;
+     setOpen(false);
+     toast.success(isNew ? "Movie added" : "Movie updated");
+@@ -224,6 +229,22 @@
+               </div>
+             </div>
+             <div className="space-y-2">
++              <Label htmlFor="poster-url">Poster image URL (optional)</Label>
++              <Input id="poster-url" type="url" maxLength={500} value={draft.posterUrl ?? ""} onChange={e => setDraft({...draft, posterUrl:e.target.value})} placeholder="https://example.com/poster.jpg" />
++              <p className="text-xs text-muted-foreground">Use a direct image URL. Existing movies can leave this empty.</p>
++            </div>
++            <div className="space-y-2">
++              <Label htmlFor="trailer-url">Trailer URL (optional)</Label>
++              <Input id="trailer-url" type="url" maxLength={500} value={draft.trailerUrl ?? ""} onChange={e => setDraft({...draft, trailerUrl:e.target.value})} placeholder="https://www.youtube.com/watch?v=..." />
++              <p className="text-xs text-muted-foreground">YouTube, Vimeo or another video page; opens in a new tab.</p>
++            </div>
++            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.streamable} onChange={e => setDraft({...draft, streamable:e.target.checked})} /> Available for online streaming</label>
++            <div className="space-y-2">
++              <Label htmlFor="streaming-price">Streaming purchase price (LKR)</Label>
++              <Input id="streaming-price" type="number" min="0.01" step="0.01" value={draft.streamingPrice ?? ""} onChange={e => setDraft({...draft, streamingPrice:e.target.value === "" ? null : Number(e.target.value)})} />
++              <p className="text-xs text-muted-foreground">A price and configured movie media are required before customers can purchase.</p>
++            </div>
++            <div className="space-y-2">
+               <Label htmlFor="synopsis">Synopsis</Label>
+               <Textarea
+                 id="synopsis"
+--- a/cinema-connect/src/routes/staff.showtimes.tsx
++++ b/cinema-connect/src/routes/staff.showtimes.tsx
+@@ -1,6 +1,6 @@
+ import { useMemo, useState } from "react";
+ import { createFileRoute } from "@tanstack/react-router";
+-import { CalendarClock, Plus, Trash2, TriangleAlert, CheckCircle2, XCircle } from "lucide-react";
++import { CalendarClock, Pencil, Plus, Trash2, TriangleAlert, CheckCircle2, XCircle } from "lucide-react";
+ import { toast } from "sonner";
+ import { Button } from "@/components/ui/button";
+ import { Input } from "@/components/ui/input";
+@@ -36,6 +36,9 @@
+ function StaffShowtimes() {
+   const { movies, halls, showtimes, saveShowtime, deleteShowtime } = useApp();
+ 
++  const [editingId, setEditingId] = useState<string | null>(null);
++  const [saving, setSaving] = useState(false);
++  const [endOverride, setEndOverride] = useState<string | null>(null);
+   const [movieId, setMovieId] = useState(movies[0]?.id ?? "");
+   const [hallId, setHallId] = useState(halls[0]?.id ?? "");
+   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+@@ -48,7 +51,7 @@
+   // UC-03: Auto-calculate End Time = Start Time + Movie Duration + 15 min Cleaning Buffer
+   const duration = movie?.durationMins ?? 120;
+   const cleaningBufferMins = 15;
+-  const endTime = addMinutes(startTime, duration + cleaningBufferMins);
++  const endTime = endOverride ?? addMinutes(startTime, duration + cleaningBufferMins);
+ 
+   // UC-03: Real-time visual overlap detection
+   const overlapClash = useMemo(() => {
+@@ -59,16 +62,18 @@
+     return (
+       showtimes.find(
+         (s) =>
++          s.id !== editingId && s.status !== "CANCELLED" &&
+           s.hallId === hallId &&
+           s.date === date &&
+           startMin < toMinutes(s.endTime) &&
+           endMin > toMinutes(s.startTime),
+       ) ?? null
+     );
+-  }, [showtimes, hallId, date, startTime, endTime]);
++  }, [showtimes, hallId, date, startTime, endTime, editingId]);
+ 
+   const schedule = async () => {
+-    if (!movie || !hall) return;
++    if (!movie || !hall || saving) return;
++    if (!date || !startTime || !endTime || toMinutes(endTime) <= toMinutes(startTime) || !Number.isFinite(price) || price <= 0) { toast.error("Enter a date, a positive price, and an end time after the start on the same day."); return; }
+     if (overlapClash) {
+       toast.error(
+         `Schedule clash: Overlaps existing show (${overlapClash.startTime}–${overlapClash.endTime})`,
+@@ -76,7 +81,7 @@
+       return;
+     }
+     const showtime: Showtime = {
+-      id: `s${Date.now()}`,
++      id: editingId ?? `s${Date.now()}`,
+       movieId,
+       hallId,
+       theatre: hall.theatre,
+@@ -85,12 +90,15 @@
+       endTime,
+       price,
+     };
++    setSaving(true);
+     const result = await saveShowtime(showtime);
++    setSaving(false);
+     if (!result.ok) {
+       toast.error(result.reason ?? "That slot clashes with another screening.");
+       return;
+     }
+-    toast.success(`${movie.title} scheduled in ${hall.name} at ${startTime}`);
++    setEditingId(null); setEndOverride(null);
++    toast.success(`${movie.title} saved in ${hall.name} at ${startTime}`);
+   };
+ 
+   const sorted = [...showtimes].sort((a, b) =>
+@@ -108,12 +116,12 @@
+       <div className="mt-8 grid gap-8 xl:grid-cols-[380px_1fr]">
+         <div className="h-fit rounded-xl border border-border bg-card p-5">
+           <h2 className="flex items-center gap-2 font-display text-2xl">
+-            <CalendarClock className="size-5 text-primary" /> New screening
++            <CalendarClock className="size-5 text-primary" /> {editingId ? "Edit screening" : "New screening"}
+           </h2>
+           <div className="mt-4 space-y-4">
+             <div className="space-y-2">
+               <Label>Movie</Label>
+-              <Select value={movieId} onValueChange={setMovieId}>
++              <Select value={movieId} onValueChange={v => {setMovieId(v);setEndOverride(null);}}>
+                 <SelectTrigger>
+                   <SelectValue placeholder="Select a movie" />
+                 </SelectTrigger>
+@@ -157,11 +165,12 @@
+                   id="start"
+                   type="time"
+                   value={startTime}
+-                  onChange={(e) => setStartTime(e.target.value)}
++                  onChange={(e) => {setStartTime(e.target.value);setEndOverride(null);}}
+                 />
+               </div>
+             </div>
+             <div className="space-y-2">
++              <Label htmlFor="end">End time (including cleaning)</Label><Input id="end" type="time" value={endTime} onChange={e => setEndOverride(e.target.value)} />
+               <Label htmlFor="price">Base ticket price (LKR)</Label>
+               <Input
+                 id="price"
+@@ -204,10 +213,12 @@
+             <Button
+               className="w-full"
+               onClick={schedule}
+-              disabled={!movie || !hall || Boolean(overlapClash)}
++              disabled={saving || !movie || !hall || Boolean(overlapClash)}
+             >
+-              <Plus className="size-4" /> Schedule show
++              <Plus className="size-4" /> {saving ? "Saving…" : editingId ? "Save changes" : "Schedule show"}
+             </Button>
++            {editingId && <Button variant="ghost" disabled={saving} onClick={() => {setEditingId(null);setEndOverride(null);}}>Cancel edit</Button>}
++            <p className="text-xs text-muted-foreground">Shows with bookings cannot be rescheduled. Prices scale the hall’s seat tiers.</p>
+           </div>
+         </div>
+ 
+@@ -228,6 +239,7 @@
+                       {h?.name} · {show.theatre} · ends {show.endTime}
+                     </p>
+                   </div>
++                  <Button variant="ghost" size="icon" aria-label="Edit showtime" onClick={() => {setEditingId(show.id);setMovieId(show.movieId);setHallId(show.hallId);setDate(show.date);setStartTime(show.startTime);setEndOverride(show.endTime);setPrice(show.price);window.scrollTo({top:0,behavior:"smooth"});}}><Pencil className="size-4" /></Button>
+                   <Badge variant="secondary">{formatLKR(show.price)}</Badge>
+                   <Button
+                     size="icon"
+--- a/cinema-connect/src/routes/support.tsx
++++ b/cinema-connect/src/routes/support.tsx
+@@ -1,4 +1,4 @@
+-import { useState } from "react";
++import { useEffect, useState } from "react";
+ import { createFileRoute } from "@tanstack/react-router";
+ import { CircleHelp, LifeBuoy, Send, Tag } from "lucide-react";
+ import { toast } from "sonner";
+@@ -56,7 +56,13 @@
+ };
+ 
+ function SupportPage() {
+-  const { tickets, addTicket, promotions } = useApp();
++  const { tickets, addTicket, editTicket, deleteTicket, user, promotions } = useApp();
++  const [editingId, setEditingId] = useState<string | null>(null);
++  const [saving, setSaving] = useState(false);
++  const [now, setNow] = useState(Date.now());
++  useEffect(() => { const timer=setInterval(() => setNow(Date.now()),1000);return () => clearInterval(timer); }, []);
++  const canEdit = (t: SupportTicket) => t.userId === user.id && (t.editUntil ?? 0) > now;
++  const reset = () => {setEditingId(null);setSubject("");setMessage("");};
+   const [subject, setSubject] = useState("");
+   const [category, setCategory] = useState("Ticketing");
+   const [priority, setPriority] = useState<SupportTicket["priority"]>("medium");
+@@ -68,21 +74,15 @@
+       toast.error("Add a subject and describe the issue.");
+       return;
+     }
+-    if (
+-      !(await addTicket({
+-        id: `t${Date.now()}`,
+-        subject: subject.trim(),
+-        category,
+-        priority,
+-        status: "open",
+-        message: message.trim(),
+-        createdAt: new Date().toISOString().slice(0, 10),
+-      }))
+-    )
+-      return;
+-    setSubject("");
+-    setMessage("");
+-    toast.success("Support ticket submitted — we reply within 24 hours.");
++    if (saving) return;
++    if (editingId && !tickets.some(t => t.id===editingId && canEdit(t))) { toast.error("The 30-minute editing period has ended."); return; }
++    setSaving(true);
++    const details={subject:subject.trim(),category,priority,message:message.trim()};
++    const saved=editingId ? await editTicket(editingId,details) : await addTicket({...details,id:`t${Date.now()}`,status:"open",createdAt:""});
++    setSaving(false);
++    if (!saved) return;
++    toast.success(editingId ? "Ticket updated" : "Support ticket submitted.");
++    reset();
+   };
+ 
+   const activePromos = promotions.filter((p) => p.active);
+@@ -131,7 +131,7 @@
+       <div className="mt-14 grid gap-8 lg:grid-cols-2">
+         <section>
+           <h2 className="flex items-center gap-2 font-display text-3xl">
+-            <LifeBuoy className="size-6 text-primary" /> Raise a ticket
++            <LifeBuoy className="size-6 text-primary" /> {editingId ? "Edit ticket" : "Raise a ticket"}
+           </h2>
+           <form
+             onSubmit={submit}
+@@ -189,9 +189,11 @@
+                 placeholder="Include your booking reference if relevant"
+               />
+             </div>
+-            <Button type="submit" className="w-full">
+-              <Send className="size-4" /> Submit ticket
++            <Button type="submit" className="w-full" disabled={saving || Boolean(editingId && !tickets.some(t => t.id === editingId && canEdit(t)))}>
++              <Send className="size-4" /> {saving ? "Saving…" : editingId ? "Save changes" : "Submit ticket"}
+             </Button>
++            {editingId && <Button type="button" variant="ghost" onClick={reset}>Cancel edit</Button>}
++            <p className="text-xs text-muted-foreground">You can edit during the first 30 minutes. Deletion remains available afterwards.</p>
+           </form>
+         </section>
+ 
+@@ -211,6 +213,11 @@
+                   {ticket.createdAt}
+                 </p>
+                 <p className="mt-3 text-sm text-muted-foreground">{ticket.message}</p>
++                {ticket.userId === user.id && <div className="mt-3 flex gap-2 items-center">
++                  <Button size="sm" variant="outline" disabled={!canEdit(ticket)} onClick={() => {setEditingId(ticket.id);setSubject(ticket.subject);setCategory(ticket.category);setPriority(ticket.priority);setMessage(ticket.message);}}>Edit</Button>
++                  <Button size="sm" variant="ghost" onClick={async () => {if(!window.confirm("Delete this support ticket and its replies?"))return;if(await deleteTicket(ticket.id)){if(editingId===ticket.id)reset();toast.success("Ticket deleted");}}}>Delete</Button>
++                  <span className="text-xs text-muted-foreground">{canEdit(ticket) ? `${Math.ceil(((ticket.editUntil ?? 0)-now)/60000)} min left to edit` : "Editing period ended"}</span>
++                </div>}
+               </li>
+             ))}
+           </ul>
+--- a/cinema-connect/src/routes/watch.$movieId.tsx
++++ b/cinema-connect/src/routes/watch.$movieId.tsx
+@@ -1,3 +1,7 @@
++import { useEffect, useState } from "react";
++import { CheckoutPayment } from "@/components/CheckoutPayment";
++import { streamingService } from "@/services/api";
++import { formatLKR } from "@/lib/mock-data";
+ import { createFileRoute, Link, notFound } from "@tanstack/react-router";
+ import { ChevronLeft, ListPlus } from "lucide-react";
+ import { toast } from "sonner";
+@@ -50,7 +54,22 @@
+ 
+ function WatchPage() {
+   const { movie } = Route.useLoaderData();
+-  const { continueWatching, playlists, toggleInPlaylist, movies } = useApp();
++  const { continueWatching, playlists, toggleInPlaylist, movies, user } = useApp();
++  const [access, setAccess] = useState<{purchased:boolean;status:string;price:number|null;available:boolean;streamable:boolean} | null>(null);
++  const [error,setError] = useState("");
++  const [retry,setRetry] = useState(0);
++  const [accessKey,setAccessKey] = useState("");
++  const currentKey=`${user.id}:${movie.id}`;
++  const refreshAccess=async () => {
++    const result=await streamingService.access(movie.id);
++    setAccess(result.data);setAccessKey(currentKey);setError("");
++  };
++  useEffect(() => {
++    let active=true;setAccess(null);setError("");setAccessKey("");
++    if(user.id)streamingService.access(movie.id).then((r:any) => {if(active){setAccess(r.data);setAccessKey(currentKey);}}).catch((e:any) => {if(active)setError(e.message);});
++    return () => {active=false;};
++  },[movie.id,user.id,retry]);
++  const verified=accessKey===currentKey ? access : null;
+   const progress = continueWatching.find((c) => c.movieId === movie.id)?.progress ?? 0;
+   const upNext = movies.filter((m) => m.streamable && m.id !== movie.id).slice(0, 4);
+ 
+@@ -63,13 +82,23 @@
+       </Button>
+ 
+       <div className="mt-4">
+-        <VideoPlayer
+-          movieId={movie.id}
+-          title={movie.title}
+-          hue={movie.hue}
+-          durationMins={movie.durationMins}
+-          startProgress={progress}
+-        />
++        {!user.id ? <div className="rounded-xl border border-border p-6"><p>Sign in to purchase or access this movie.</p><Button asChild className="mt-3"><Link to="/login">Sign in</Link></Button></div>
++          : error ? <div className="rounded-xl border border-border p-6"><p>{error}</p><Button className="mt-3" onClick={() => setRetry(v => v+1)}>Retry</Button></div>
++          : !verified ? <p>Checking your streaming purchase…</p>
++          : verified.purchased ? <VideoPlayer key={currentKey} movieId={movie.id} title={movie.title} hue={movie.hue} durationMins={movie.durationMins} startProgress={progress} />
++          : verified.status === "PENDING" ? <div className="rounded-xl border border-border p-6"><h2 className="font-display text-2xl">Receipt awaiting approval</h2><p>Streaming and downloading will become available after staff approve your receipt.</p><Button className="mt-3" onClick={() => setRetry(v => v+1)}>Check payment status</Button></div>
++          : !verified.available ? <p className="rounded-xl border border-border p-6">This movie is not available for purchase yet. Staff must configure its streaming price and playable media.</p>
++          : <div className="max-w-xl rounded-xl border border-border bg-card p-6">
++              <h2 className="font-display text-3xl">Purchase {movie.title}</h2>
++              <p className="my-4 text-sm text-muted-foreground">{formatLKR(Number(verified.price))} · Streaming and download access. Existing purchases remain available when you return.</p>
++              {verified.status === "REJECTED" && <p className="mb-3 text-sm text-destructive">Your previous receipt was rejected. You can submit a new payment.</p>}
++              <CheckoutPayment purchaseKind="streaming" totalAmount={Number(verified.price)} onPaymentSuccess={async details => {
++                const result=await streamingService.purchase(movie.id,{paymentMethod:details.method === "card" ? "ONLINE_CARD" : "BANK_SLIP",slipImageUrl:details.slipUrl,transactionReference:details.transactionReference});
++                toast.success(result.data.message ?? "Purchase status saved");
++                try {await refreshAccess();} catch {setError("Payment was submitted, but status could not be refreshed. Click Retry to check it.");}
++              }} />
++            </div>}
++
+       </div>
+ 
+       <div className="mt-6 flex flex-wrap items-start justify-between gap-4">
+--- a/cinema-connect/src/services/api.js
++++ b/cinema-connect/src/services/api.js
+@@ -93,6 +93,8 @@
+ 
+ /* -------- Module 4: Online Streaming (Rividini M.S.D.) -------- */
+ export const streamingService = {
++  access: (movieId) => api.get(`/stream/${movieId}/access`),
++  purchase: (movieId, payload) => api.post(`/payments/streaming/${movieId}`, payload),
+   getStream: (movieId) => api.get(`/stream/${movieId}`),
+   continueWatching: () => api.get("/stream/continue-watching"),
+   saveProgress: (movieId, seconds) => api.post(`/stream/${movieId}/progress`, { seconds }),
+@@ -124,6 +126,8 @@
+ 
+ /* -------- Module 6: Help, Support & Promotions (Saranga P.K.R.) -------- */
+ export const supportService = {
++  updateTicket: (id, payload) => api.put(`/support/tickets/${id}`, payload),
++  deleteTicket: (id) => api.delete(`/support/tickets/${id}`),
+   createTicket: (payload) => api.post("/support/tickets", payload),
+   myTickets: () => api.get("/support/tickets"),
+   reply: (ticketId, message) => api.post(`/support/tickets/${ticketId}/replies`, { message }),
+@@ -143,5 +147,6 @@
+ };
+ 
+ export const paymentService = {
++  pending: () => api.get("/counter/slips/pending"),
+   verify: (paymentId, status) => api.put(`/counter/slips/${paymentId}/verify`, { status }),
+ };
+--- a/cinema-connect/tests/targeted-features.cjs
++++ b/cinema-connect/tests/targeted-features.cjs
+@@ -0,0 +1,45 @@
++// Executes real components with hook/router/API doubles. No browser or live SQL Server.
++const fs=require('fs'),path=require('path'),vm=require('vm'),ts=require('typescript'),assert=require('assert/strict');
++const urlExports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/lib/media-url.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:urlExports,URL});
++let passed=0;const check=(x,m)=>{assert.ok(x,m);console.log('PASS',m);passed++};
++function harness(file,app={},api={},movie={id:'10',title:'Movie',durationMins:90}){
++ let state=[],cursor=0,effects=[],loader=()=>({movie});
++ const react={useState(initial){const i=cursor++;if(!(i in state))state[i]=typeof initial==='function'?initial():initial;return[state[i],v=>state[i]=typeof v==='function'?v(state[i]):v]},useMemo:f=>f(),useEffect(f,deps){const i=cursor++;if(!state[i]||JSON.stringify(state[i])!==JSON.stringify(deps)){state[i]=deps;effects.push(f);}}};
++ const jsx=(type,props)=>({type,props:props||{}});
++ const componentStubs=new Proxy({},{get:(_,key)=>key});
++ const exported={};
++ const code=ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src',file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText;
++ vm.runInNewContext(code,{exports:exported,require:n=>n==='react'?react:n==='react/jsx-runtime'?{jsx,jsxs:jsx}:n==='@tanstack/react-router'?{createFileRoute:()=>config=>({...config,useLoaderData:loader}),Link:'Link'}:n==='@/context/AppContext'?{useApp:()=>app}:n==='@/services/api'?api:n==='sonner'?{toast:{error:()=>{},success:()=>{}}}:n==='@/lib/media-url'?urlExports:n==='@/lib/mock-data'?{formatLKR:String,faqs:[],GENRES:['Drama'],LANGUAGES:['English']}:n==='@/lib/utils'?{cn:()=>''}:componentStubs,Date,URL,window:{scrollTo(){},confirm:()=>true},setInterval:()=>1,clearInterval(){},console});
++ return {render:()=>{cursor=0;return exported.Route ? exported.Route.component() : exported.MoviePoster({movie})},effects:async()=>{const todo=effects;effects=[];for(const f of todo)f();await new Promise(r=>setImmediate(r));}};
++}
++const nodes=t=>!t||typeof t!=='object'?[]:[t,...(Array.isArray(t)?t:Object.values(t.props||{})).flatMap(nodes)];
++const find=(t,p)=>nodes(t).find(p);const label=t=>nodes(t).flatMap(n=>typeof n.props?.children==='string'?[n.props.children]:[]).join(' ');
++(async()=>{
++ check(urlExports.mediaUrl(null)==='' && urlExports.mediaUrl('javascript:alert(1)')==='', 'Media URL helper rejects empty and executable links');
++ check(urlExports.mediaUrl('https://www.youtube.com/watch?v=abc').startsWith('https:'),'Trailer URLs accept external HTTPS video pages');
++ const poster=harness('components/MoviePoster.tsx',{}, {},{id:'10',title:'Movie',posterUrl:'https://example.com/poster.jpg'});
++ let imageTree=poster.render();let img=find(imageTree,n=>n.type==='img');check(!!img,'Saved poster URL renders an image');img.props.onError();imageTree=poster.render();check(!find(imageTree,n=>n.type==='img'),'Broken poster falls back to existing artwork');
++ const oldPoster=harness('components/MoviePoster.tsx',{}, {},{id:'11',title:'Old movie',posterUrl:null});check(!find(oldPoster.render(),n=>n.type==='img'),'Legacy movie with no poster renders safely');
++ let saved;const show={id:'8',movieId:'10',hallId:'2',date:'2030-01-02',startTime:'18:00',endTime:'20:00',price:950,theatre:'Cinema'};
++ const app={movies:[{id:'10',title:'Movie',durationMins:105}],halls:[{id:'2',name:'Hall',theatre:'Cinema'}],showtimes:[show],saveShowtime:async s=>(saved=s,{ok:true}),deleteShowtime:async()=>true};
++ const sh=harness('routes/staff.showtimes.tsx',app);let tree=sh.render();find(tree,n=>n.props?.['aria-label']==='Edit showtime').props.onClick();tree=sh.render();
++ check(find(tree,n=>n.props?.id==='start').props.value==='18:00','Show edit loads existing time');
++ check(find(tree,n=>n.props?.id==='end').props.value==='20:00','Show edit preserves stored end time');
++ check(!label(tree).includes('Schedule Clash Detected!'),'Show overlap check excludes the edited show');
++ find(tree,n=>n.props?.id==='price').props.onChange({target:{value:'1200'}});tree=sh.render();await find(tree,n=>n.type==='Button'&&n.props.children?.some?.(x=>x==='Save changes')).props.onClick();
++ check(saved.id==='8'&&saved.price===1200,'Show save retains database ID and edited price');
++ const ha=harness('routes/staff.halls.tsx',{halls:[{id:'2',name:'Main',theatre:'Cinema',theatreId:1,rows:4,cols:5,screenType:'2D'}],theatres:[{id:1,name:'Cinema'}],saveHall:async h=>(saved=h,true),deleteHall:async()=>true});
++ tree=ha.render();find(tree,n=>n.props?.['aria-label']==='Edit Main').props.onClick();tree=ha.render();check(find(tree,n=>n.props?.id==='hall-name').props.value==='Main','Hall edit preloads existing values');find(tree,n=>n.props?.id==='hall-name').props.onChange({target:{value:'Renamed'}});tree=ha.render();await find(tree,n=>n.type==='Button'&&n.props.children?.some?.(x=>x==='Save changes')).props.onClick();check(saved.id==='2'&&saved.name==='Renamed','Hall save retains database ID');
++ const ticket={id:'1',userId:42,subject:'Original',message:'Message',category:'Other',priority:'low',status:'open',createdAt:'2030-01-01',editUntil:Date.now()+60000};
++ const sup=harness('routes/support.tsx',{tickets:[ticket],user:{id:42},promotions:[],editTicket:async(id,t)=>(saved={id,...t},true),deleteTicket:async()=>true});
++ tree=sup.render();let btn=find(tree,n=>n.type==='Button'&&n.props.children==='Edit');check(!btn.props.disabled,'Ticket Edit enabled during server-provided window');btn.props.onClick();tree=sup.render();find(tree,n=>n.props?.id==='subject').props.onChange({target:{value:'Updated'}});tree=sup.render();await find(tree,n=>n.type==='form').props.onSubmit({preventDefault(){}});check(saved.id==='1'&&saved.subject==='Updated','Ticket edits call update with original ID');
++ ticket.editUntil=0;tree=sup.render();check(find(tree,n=>n.type==='Button'&&n.props.children==='Edit').props.disabled,'Expired ticket Edit disabled');check(!!find(tree,n=>n.type==='Button'&&n.props.children==='Delete'),'Expired ticket still offers Delete');
++ const watchApp={user:{id:42},continueWatching:[],playlists:[],movies:[],toggleInPlaylist(){}};
++ let approved=false,purchases=0;
++ const api={streamingService:{access:async()=>({data:{purchased:approved,status:approved?'APPROVED':'NOT_PURCHASED',price:500,available:true,streamable:true}}),purchase:async()=>{purchases++;approved=true;return {data:{message:'Demo purchase recorded'}}}}};
++ const wa=harness('routes/watch.$movieId.tsx',watchApp,api);tree=wa.render();check(!find(tree,n=>n.type==='VideoPlayer'),'Direct watch URL does not initially mount player');await wa.effects();tree=wa.render();check(!!find(tree,n=>n.type==='CheckoutPayment')&&!find(tree,n=>n.type==='VideoPlayer'),'Unpurchased movie displays shared checkout, not player');await find(tree,n=>n.type==='CheckoutPayment').props.onPaymentSuccess({method:'card'});tree=wa.render();check(purchases===1&&!!find(tree,n=>n.type==='VideoPlayer'),'Player mounts only after refreshed backend entitlement');
++ const reopened=harness('routes/watch.$movieId.tsx',watchApp,api);reopened.render();await reopened.effects();tree=reopened.render();check(!!find(tree,n=>n.type==='VideoPlayer')&&purchases===1,'Reopening purchased movie checks API without repurchasing');
++ const pending=harness('routes/watch.$movieId.tsx',watchApp,{streamingService:{access:async()=>({data:{purchased:false,status:'PENDING'}})}});pending.render();await pending.effects();tree=pending.render();check(!find(tree,n=>n.type==='VideoPlayer')&&!find(tree,n=>n.type==='CheckoutPayment'),'Pending receipt offers no playback or duplicate checkout');
++ const guest=harness('routes/watch.$movieId.tsx',{...watchApp,user:{id:null}},api);tree=guest.render();check(!find(tree,n=>n.type==='VideoPlayer'),'Guest cannot mount player');
++ console.log(`${passed} targeted component checks passed (doubles, not browser/SQL tests).`);
++})().catch(e=>{console.error(e);process.exitCode=1});
+--- a/verification/targeted/MediaContractCheck.java
++++ b/verification/targeted/MediaContractCheck.java
+@@ -0,0 +1,13 @@
++import com.moviereservation.common.MediaUrls;
++import com.moviereservation.modules.payment.model.*;
++public class MediaContractCheck {
++ public static void main(String[] args){
++  int count=0;
++  for(String value:new String[]{"https://example.com/poster.jpg","http://example.com/trailer.mp4","https://www.youtube.com/watch?v=abc","https://vimeo.com/123"}){if(!MediaUrls.optional(value).equals(value))throw new AssertionError(value);count++;}
++  for(String value:new String[]{null,"","  "}){if(!MediaUrls.optional(value).isEmpty())throw new AssertionError();count++;}
++  for(String value:new String[]{"javascript:alert(1)","file:///tmp/movie","data:text/html,hello","https://user:password@example.com/a","https:///missing-host","https://example.com/"+"x".repeat(500)}){try{MediaUrls.optional(value);throw new AssertionError(value);}catch(IllegalArgumentException expected){count++;}}
++  var payment=Payment.builder().streamingPurchaseId(7L).paymentMethod(PaymentMethod.ONLINE_CARD).paymentStatus(PaymentStatus.APPROVED).build();
++  if(payment.getBookingId()!=null || payment.getStreamingPurchaseId()!=7L)throw new AssertionError();count++;
++  System.out.println(count+" Java media/payment contract checks passed (no Spring or SQL Server).");
++ }
++}
+--- a/verification/targeted/RunMediaContractCheck.java
++++ b/verification/targeted/RunMediaContractCheck.java
+@@ -0,0 +1,12 @@
++import java.nio.file.*;
++import java.net.*;
++import javax.tools.ToolProvider;
++public class RunMediaContractCheck {
++ public static void main(String[] args)throws Exception{
++  Path output=Files.createTempDirectory("cinema-contract-");
++  String base="backend/src/main/java/com/moviereservation/";
++  int result=ToolProvider.getSystemJavaCompiler().run(null,null,null,"-d",output.toString(),base+"common/MediaUrls.java",base+"modules/payment/model/Payment.java",base+"modules/payment/model/PaymentMethod.java",base+"modules/payment/model/PaymentStatus.java","verification/targeted/MediaContractCheck.java");
++  if(result!=0)throw new AssertionError("Compilation failed");
++  try(var loader=new URLClassLoader(new URL[]{output.toUri().toURL()})){loader.loadClass("MediaContractCheck").getMethod("main",String[].class).invoke(null,(Object)new String[0]);}
++ }
++}
+--- a/verification/targeted/database-checks.sql
++++ b/verification/targeted/database-checks.sql
+@@ -0,0 +1,15 @@
++-- Read-only checks after starting the updated backend and using the UI.
++USE movie_reservation_db;
++SELECT hall_id,hall_name,theatre_id,total_rows,total_cols,seating_capacity,screen_type FROM dbo.screen_halls ORDER BY hall_id DESC;
++SELECT show_id,movie_id,hall_id,start_time,end_time,price_multiplier FROM dbo.shows ORDER BY show_id DESC;
++SELECT show_id,MIN(price) AS lowest_seat_price,MAX(price) AS highest_seat_price FROM dbo.show_seats GROUP BY show_id;
++SELECT movie_id,title,poster_url,trailer_url,streamable,streaming_price FROM dbo.movies ORDER BY movie_id DESC;
++SELECT ticket_id,user_id,subject,category,priority,created_at,DATEADD(minute,30,created_at) AS edit_deadline,
++ CASE WHEN created_at<=CURRENT_TIMESTAMP AND DATEADD(minute,30,created_at)>CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS can_edit
++ FROM dbo.support_tickets ORDER BY ticket_id DESC;
++SELECT sp.purchase_id,sp.user_id,u.email,sp.movie_id,m.title,p.payment_id,p.payment_method,p.amount,p.status,p.transaction_reference,p.created_at,p.verified_at
++ FROM dbo.streaming_purchases sp JOIN dbo.users u ON u.user_id=sp.user_id JOIN dbo.movies m ON m.movie_id=sp.movie_id
++ LEFT JOIN dbo.payments p ON p.streaming_purchase_id=sp.purchase_id ORDER BY sp.purchase_id DESC,p.payment_id DESC;
++SELECT d.download_id,d.user_id,d.movie_id,d.quality_tier,d.downloaded_at FROM dbo.downloads d ORDER BY d.download_id DESC;
++-- In a disposable test database only, TargetedSqlServerTest creates/ages its own support ticket
++-- to test the 30-minute boundary. Do not alter real customer ticket timestamps.

@@ -1,0 +1,14 @@
+Full Maven test/build attempted with bundled Maven 3.9.6.
+Blocked before compilation: Spring Boot parent POM 3.2.3 unavailable in cache;
+repo.maven.apache.org DNS resolution failed in this environment.
+Full Java semantic compilation, JUnit tests and SQL Server integration tests have NOT run here.
+
+Vite production build attempted. The supplied dependencies were installed on Windows.
+Direct Vite invocation failed: @rolldown/binding-linux-x64-gnu is unavailable;
+its WASI fallback also failed. No package or lockfile versions were changed.
+A successful frontend type check does not prove a production build or browser behavior.
+
+There is no SQL Server instance available here. The user's localhost database and its
+password do not make their computer accessible from this execution environment.
+No real database migration, real HTTP purchase/authorization test, browser playback,
+provider URL availability test, or end-to-end regression test has run here.

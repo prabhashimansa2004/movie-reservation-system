@@ -1,0 +1,87 @@
+backend/src/main/java/com/moviereservation/modules/payment/controller/BankSlipController.java:35:    @PostMapping("/api/payments/upload-slip")
+backend/src/main/java/com/moviereservation/modules/payment/controller/BankSlipController.java:60:    @GetMapping("/api/counter/slips/pending")
+backend/src/main/java/com/moviereservation/modules/payment/controller/BankSlipController.java:73:    @PutMapping("/api/counter/slips/{paymentId}/verify")
+backend/src/main/java/com/moviereservation/modules/streaming/controller/PlaybackController.java:9:@RequestMapping("/api/stream")
+backend/src/main/java/com/moviereservation/modules/streaming/controller/PlaybackController.java:13: @GetMapping("/history") public ApiResponse<List<Map<String,Object>>> history(){return ApiResponse.ok("History",db.queryForList("SELECT h.history_id AS id,h.movie_id AS movieId,h.progress_seconds AS seconds,h.completed,h.last_watched_at AS watchedAt,m.duration_minutes AS durationMins FROM watch_history h JOIN movies m ON m.movie_id=h.movie_id WHERE h.user_id=? ORDER BY h.last_watched_at DESC",CurrentUser.id()));}
+backend/src/main/java/com/moviereservation/modules/streaming/controller/PlaybackController.java:14: @GetMapping("/continue-watching") public ApiResponse<List<Map<String,Object>>> continuing(){return history();}
+backend/src/main/java/com/moviereservation/modules/streaming/controller/PlaybackController.java:15: @GetMapping("/{movieId}") public ApiResponse<Map<String,Object>> stream(@PathVariable long movieId){var row=JdbcWrites.one(db,"SELECT s.stream_url AS url FROM media_streams s JOIN movies m ON m.movie_id=s.movie_id WHERE s.movie_id=? AND m.streamable=1",movieId);if(row.get("url").toString().contains("cdn.cineverse.com"))throw new BadRequestException("No playable media supplied. Configure a licensed media URL in media_streams.");return ApiResponse.ok("Stream",row);}
+backend/src/main/java/com/moviereservation/modules/streaming/controller/PlaybackController.java:16: @PostMapping("/{movieId}/progress") @Transactional(isolation=org.springframework.transaction.annotation.Isolation.SERIALIZABLE)
+backend/src/main/java/com/moviereservation/modules/streaming/controller/PlaybackController.java:25: @DeleteMapping("/history/{id}") public ApiResponse<String> remove(@PathVariable long id){JdbcWrites.found(db.update("DELETE FROM watch_history WHERE history_id=? AND user_id=?",id,CurrentUser.id()));return ApiResponse.ok("History entry deleted","");}
+backend/src/main/java/com/moviereservation/modules/streaming/controller/PlaybackController.java:26: @DeleteMapping("/history") public ApiResponse<String> clear(){db.update("DELETE FROM watch_history WHERE user_id=?",CurrentUser.id());return ApiResponse.ok("History cleared","");}
+backend/src/main/java/com/moviereservation/modules/recommendation/controller/ReviewController.java:9:@RequestMapping("/api")
+backend/src/main/java/com/moviereservation/modules/recommendation/controller/ReviewController.java:14: @GetMapping("/reviews") public ApiResponse<List<Map<String,Object>>> all(){return ApiResponse.ok("Reviews",db.queryForList(SELECT+" ORDER BY r.created_at DESC"));}
+backend/src/main/java/com/moviereservation/modules/recommendation/controller/ReviewController.java:15: @GetMapping("/movies/{movieId}/reviews") public ApiResponse<List<Map<String,Object>>> movie(@PathVariable long movieId){return ApiResponse.ok("Reviews",db.queryForList(SELECT+" WHERE r.movie_id=? ORDER BY r.created_at DESC",movieId));}
+backend/src/main/java/com/moviereservation/modules/recommendation/controller/ReviewController.java:17: @PostMapping("/movies/{movieId}/reviews") @Transactional
+backend/src/main/java/com/moviereservation/modules/recommendation/controller/ReviewController.java:22: @PutMapping("/reviews/{id}") @Transactional public ApiResponse<Map<String,Object>> update(@PathVariable long id,@RequestBody Map<String,Object>b){
+backend/src/main/java/com/moviereservation/modules/recommendation/controller/ReviewController.java:26: @DeleteMapping("/reviews/{id}") public ApiResponse<String> delete(@PathVariable long id){JdbcWrites.found(db.update("DELETE FROM ratings_reviews WHERE review_id=? AND user_id=?",id,CurrentUser.id()));return ApiResponse.ok("Review deleted","");}
+backend/src/main/java/com/moviereservation/modules/payment/controller/PaymentController.java:17:@RequestMapping("/api/payments")
+backend/src/main/java/com/moviereservation/modules/payment/controller/PaymentController.java:29:    @GetMapping("/bank-details")
+backend/src/main/java/com/moviereservation/modules/payment/controller/PaymentController.java:36:    @PostMapping("/checkout")
+backend/src/main/java/com/moviereservation/modules/payment/controller/PaymentController.java:44:    @PostMapping("/verify")
+backend/src/main/java/com/moviereservation/modules/payment/controller/PaymentController.java:53:    @GetMapping("/pending")
+backend/src/main/java/com/moviereservation/modules/streaming/controller/StreamingController.java:15:@RequestMapping("/api/streaming")
+backend/src/main/java/com/moviereservation/modules/streaming/controller/StreamingController.java:27:    @PostMapping("/download")
+backend/src/main/java/com/moviereservation/modules/streaming/controller/StreamingController.java:35:    @GetMapping("/downloads/user/{userId}")
+backend/src/main/java/com/moviereservation/modules/recommendation/controller/RecommendationController.java:16:@RequestMapping("/api/customer/recommendations")
+backend/src/main/java/com/moviereservation/modules/recommendation/controller/RecommendationController.java:34:    @GetMapping
+backend/src/main/java/com/moviereservation/modules/recommendation/controller/RecommendationController.java:52:    @GetMapping("/{userId}")
+backend/src/main/java/com/moviereservation/modules/support/controller/SupportController.java:8:@RequestMapping("/api/support")
+backend/src/main/java/com/moviereservation/modules/support/controller/SupportController.java:13: @GetMapping("/tickets") public ApiResponse<List<Map<String,Object>>> list(){String sql="SELECT ticket_id AS id,subject,category,priority,status,message,created_at AS createdAt FROM support_tickets";return ApiResponse.ok("Support tickets",CurrentUser.staff()?db.queryForList(sql+" ORDER BY ticket_id DESC"):db.queryForList(sql+" WHERE user_id=? ORDER BY ticket_id DESC",CurrentUser.id()));}
+backend/src/main/java/com/moviereservation/modules/support/controller/SupportController.java:14: @PostMapping("/tickets") public ApiResponse<Map<String,Object>> create(@RequestBody Map<String,Object>b){String priority=JdbcWrites.text(b,"priority");if(!List.of("low","medium","high").contains(priority))priority="medium";long id=JdbcWrites.insert(db,"INSERT INTO support_tickets(user_id,subject,category,priority,message) VALUES(?,?,?,?,?)",CurrentUser.id(),JdbcWrites.required(b,"subject",200),JdbcWrites.required(b,"category",80),priority,JdbcWrites.required(b,"message",10000));return ApiResponse.ok("Ticket created",Map.of("id",id));}
+backend/src/main/java/com/moviereservation/modules/support/controller/SupportController.java:15: @PatchMapping("/tickets/{id}") public ApiResponse<String> status(@PathVariable long id,@RequestBody Map<String,Object>b){CurrentUser.requireRoles("THEATRE_MANAGER","TICKET_STAFF","OPS_STAFF","SUPPORT_STAFF");String status=JdbcWrites.text(b,"status");if(!List.of("open","in_progress","resolved").contains(status))throw new BadRequestException("Invalid ticket status.");JdbcWrites.found(db.update("UPDATE support_tickets SET status=? WHERE ticket_id=?",status,id));return ApiResponse.ok("Ticket status saved","");}
+backend/src/main/java/com/moviereservation/modules/support/controller/SupportController.java:16: @PutMapping("/tickets/{id}") public ApiResponse<String> edit(@PathVariable long id,@RequestBody Map<String,Object>b){access(id);JdbcWrites.found(db.update("UPDATE support_tickets SET subject=?,message=? WHERE ticket_id=?",JdbcWrites.required(b,"subject",200),JdbcWrites.required(b,"message",10000),id));return ApiResponse.ok("Ticket updated","");}
+backend/src/main/java/com/moviereservation/modules/support/controller/SupportController.java:17: @DeleteMapping("/tickets/{id}") public ApiResponse<String> delete(@PathVariable long id){access(id);db.update("DELETE FROM support_tickets WHERE ticket_id=?",id);return ApiResponse.ok("Ticket deleted","");}
+backend/src/main/java/com/moviereservation/modules/support/controller/SupportController.java:18: @GetMapping("/tickets/{id}/replies") public ApiResponse<List<Map<String,Object>>> replies(@PathVariable long id){access(id);return ApiResponse.ok("Replies",db.queryForList("SELECT reply_id AS id,message,created_at AS createdAt FROM support_replies WHERE ticket_id=? ORDER BY reply_id",id));}
+backend/src/main/java/com/moviereservation/modules/support/controller/SupportController.java:19: @PostMapping("/tickets/{id}/replies") public ApiResponse<String> reply(@PathVariable long id,@RequestBody Map<String,Object>b){access(id);db.update("INSERT INTO support_replies(ticket_id,user_id,message) VALUES(?,?,?)",id,CurrentUser.id(),JdbcWrites.required(b,"message",10000));return ApiResponse.ok("Reply saved","");}
+backend/src/main/java/com/moviereservation/modules/streaming/controller/WatchlistController.java:8:@RequestMapping("/api/watchlists")
+backend/src/main/java/com/moviereservation/modules/streaming/controller/WatchlistController.java:13: @GetMapping public ApiResponse<List<Map<String,Object>>> list(){
+backend/src/main/java/com/moviereservation/modules/streaming/controller/WatchlistController.java:18: @PostMapping public ApiResponse<Map<String,Object>> create(@RequestBody Map<String,Object>b){long id=JdbcWrites.insert(db,"INSERT INTO playlists(user_id,name) VALUES(?,?)",CurrentUser.id(),JdbcWrites.required(b,"name",120));return ApiResponse.ok("Watchlist created",Map.of("id",id));}
+backend/src/main/java/com/moviereservation/modules/streaming/controller/WatchlistController.java:19: @PutMapping("/{id}") public ApiResponse<String> rename(@PathVariable long id,@RequestBody Map<String,Object>b){own(id);db.update("UPDATE playlists SET name=? WHERE playlist_id=?",JdbcWrites.required(b,"name",120),id);return ApiResponse.ok("Watchlist renamed","");}
+backend/src/main/java/com/moviereservation/modules/streaming/controller/WatchlistController.java:20: @DeleteMapping("/{id}") @Transactional public ApiResponse<String> delete(@PathVariable long id){own(id);db.update("DELETE FROM playlists WHERE playlist_id=?",id);sync();return ApiResponse.ok("Watchlist deleted","");}
+backend/src/main/java/com/moviereservation/modules/streaming/controller/WatchlistController.java:21: @PostMapping("/{id}/items") @Transactional public ApiResponse<String> add(@PathVariable long id,@RequestBody Map<String,Object>b){own(id);long movieId=Long.parseLong(b.get("movieId").toString());db.update("INSERT INTO playlist_items(playlist_id,movie_id) SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM playlist_items WHERE playlist_id=? AND movie_id=?)",id,movieId,id,movieId);sync();return ApiResponse.ok("Movie saved","");}
+backend/src/main/java/com/moviereservation/modules/streaming/controller/WatchlistController.java:22: @DeleteMapping("/{id}/items/{movieId}") @Transactional public ApiResponse<String> remove(@PathVariable long id,@PathVariable long movieId){own(id);db.update("DELETE FROM playlist_items WHERE playlist_id=? AND movie_id=?",id,movieId);sync();return ApiResponse.ok("Movie removed","");}
+backend/src/main/java/com/moviereservation/modules/theatre/controller/TheatreController.java:29:    @GetMapping("/api/theatres")
+backend/src/main/java/com/moviereservation/modules/theatre/controller/TheatreController.java:35:    @GetMapping("/api/halls")
+backend/src/main/java/com/moviereservation/modules/theatre/controller/TheatreController.java:46:    @PostMapping("/api/halls")
+backend/src/main/java/com/moviereservation/modules/theatre/controller/TheatreController.java:97:    @DeleteMapping("/api/halls/{id}")
+backend/src/main/java/com/moviereservation/modules/theatre/controller/TheatreController.java:108:    @GetMapping("/api/halls/{id}/seats")
+backend/src/main/java/com/moviereservation/modules/theatre/controller/TheatreController.java:112:    @PutMapping("/api/halls/{id}")
+backend/src/main/java/com/moviereservation/modules/theatre/controller/TheatreController.java:119:    @PutMapping("/api/halls/{id}/seats")
+backend/src/main/java/com/moviereservation/modules/promotion/controller/PromotionController.java:22:@RequestMapping("/api/promotions")
+backend/src/main/java/com/moviereservation/modules/promotion/controller/PromotionController.java:33:    @GetMapping
+backend/src/main/java/com/moviereservation/modules/promotion/controller/PromotionController.java:45:    @GetMapping("/validate/{code}")
+backend/src/main/java/com/moviereservation/modules/promotion/controller/PromotionController.java:59:    @PostMapping
+backend/src/main/java/com/moviereservation/modules/promotion/controller/PromotionController.java:66:    @PutMapping("/{id}")
+backend/src/main/java/com/moviereservation/modules/promotion/controller/PromotionController.java:78:    @DeleteMapping("/{id}")
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/ManagerController.java:15:@RequestMapping("/api/manager")
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/ManagerController.java:29:    @GetMapping("/overview")
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/ShowtimeController.java:23:@RequestMapping("/api/showtimes")
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/ShowtimeController.java:34:    @GetMapping
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/ShowtimeController.java:51:    @GetMapping("/{id}/seat-map")
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/ShowtimeController.java:63:    @PostMapping("/conflict-check")
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/ShowtimeController.java:81:    @PostMapping
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/ShowtimeController.java:125:    @DeleteMapping("/{id}")
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/ShowtimeController.java:141:    @PutMapping("/{id}")
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/MovieController.java:21:@RequestMapping("/api/movies")
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/MovieController.java:32:    @GetMapping
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/MovieController.java:42:    @GetMapping("/{id}")
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/MovieController.java:56:    @PostMapping
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/MovieController.java:102:    @PutMapping("/{id}")
+backend/src/main/java/com/moviereservation/modules/scheduling/controller/MovieController.java:127:    @DeleteMapping("/{id}")
+backend/src/main/java/com/moviereservation/modules/auth/controller/ProfileController.java:10:@RequestMapping("/api/users/me")
+backend/src/main/java/com/moviereservation/modules/auth/controller/ProfileController.java:14: @GetMapping public ApiResponse<Map<String,Object>> me(){
+backend/src/main/java/com/moviereservation/modules/auth/controller/ProfileController.java:17: @PutMapping @Transactional public ApiResponse<Map<String,Object>> update(@RequestBody Map<String,Object> b){
+backend/src/main/java/com/moviereservation/modules/auth/controller/ProfileController.java:26: @DeleteMapping @Transactional public ApiResponse<String> delete(HttpServletRequest request){
+backend/src/main/java/com/moviereservation/modules/booking/controller/BookingController.java:21:@RequestMapping("/api/bookings")
+backend/src/main/java/com/moviereservation/modules/booking/controller/BookingController.java:38:    @GetMapping
+backend/src/main/java/com/moviereservation/modules/booking/controller/BookingController.java:67:    @PostMapping(value = {"", "/reserve"})
+backend/src/main/java/com/moviereservation/modules/booking/controller/BookingController.java:79:    @GetMapping("/user/{userId}")
+backend/src/main/java/com/moviereservation/modules/booking/controller/BookingController.java:90:    @PostMapping("/{id}/cancel")
+backend/src/main/java/com/moviereservation/modules/booking/controller/BookingController.java:105:    @DeleteMapping("/{id}")
+backend/src/main/java/com/moviereservation/modules/booking/controller/BookingController.java:114:    @GetMapping("/{id}/e-ticket")
+backend/src/main/java/com/moviereservation/modules/auth/controller/AuthController.java:19:@RequestMapping("/api/auth")
+backend/src/main/java/com/moviereservation/modules/auth/controller/AuthController.java:23:    @PostMapping("/logout")
+backend/src/main/java/com/moviereservation/modules/auth/controller/AuthController.java:38:    @PostMapping("/login")
+backend/src/main/java/com/moviereservation/modules/auth/controller/AuthController.java:49:    @PostMapping("/register/customer")
+backend/src/main/java/com/moviereservation/modules/auth/controller/AuthController.java:57:    @PostMapping("/forgot-password/request")
+backend/src/main/java/com/moviereservation/modules/auth/controller/AuthController.java:69:    @PostMapping("/forgot-password/verify")

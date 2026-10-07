@@ -1,0 +1,440 @@
+import React, { useState } from 'react';
+import { CreditCard, Building2, UploadCloud, ShieldAlert, CheckCircle, FileText, ArrowRight, Sparkles, AlertCircle, Info, Lock } from 'lucide-react';
+
+export function CheckoutPayment({
+  booking = {
+    bookingId: 101,
+    movieTitle: 'Dune: Part Two',
+    theatre: 'CineVerse IMAX Grand',
+    hall: 'Hall 1 — IMAX Laser',
+    seats: ['A1', 'A2'],
+    totalAmount: 1700
+  },
+  onPaymentComplete,
+  onCancel
+}) {
+  const [paymentTab, setPaymentTab] = useState('ONLINE_CARD'); // 'ONLINE_CARD' | 'BANK_TRANSFER'
+
+  // Card Form State
+  const [cardNumber, setCardNumber] = useState('4532 •••• •••• 8892');
+  const [cardHolder, setCardHolder] = useState('JOHN DOE');
+  const [expiry, setExpiry] = useState('12/28');
+  const [cvv, setCvv] = useState('');
+
+  // Bank Slip State
+  const [slipFile, setSlipFile] = useState(null);
+  const [slipPreview, setSlipPreview] = useState(null);
+  const [txnRef, setTxnRef] = useState('');
+
+  // Promo Code State
+  const [promoCode, setPromoCode] = useState('');
+  const [appliedDiscount, setAppliedDiscount] = useState(0);
+  const [promoMessage, setPromoMessage] = useState('');
+
+  // Refund Modal State
+  const [showRefundModal, setShowRefundModal] = useState(false);
+  const [policyAccepted, setPolicyAccepted] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Apply Promo
+  const handleApplyPromo = () => {
+    if (promoCode.trim().toUpperCase() === 'WELCOME20') {
+      const discount = Math.round(booking.totalAmount * 0.2);
+      setAppliedDiscount(discount);
+      setPromoMessage('20% WELCOME20 promo discount applied!');
+    } else {
+      setPromoMessage('Invalid promotion code. Try WELCOME20.');
+    }
+  };
+
+  const finalAmount = Math.max(0, booking.totalAmount - appliedDiscount);
+
+  const handleSlipUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      setSlipFile(file);
+      setSlipPreview(URL.createObjectURL(file));
+    }
+  };
+
+  // Submit Payment
+  const executePayment = async () => {
+    setIsSubmitting(true);
+    try {
+      const payload = {
+        bookingId: booking.bookingId,
+        paymentMethod: paymentTab,
+        amount: finalAmount,
+        slipImageUrl: slipPreview || 'https://images.unsplash.com/photo-1554224155-6726b3ff858f',
+        transactionReference: txnRef || 'TXN-' + Math.floor(100000 + Math.random() * 900000),
+        cardNumber,
+        cardHolder,
+        expiryDate: expiry,
+        cvv
+      };
+
+      const res = await fetch('http://localhost:8080/api/payments/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+
+      setShowRefundModal(false);
+      if (onPaymentComplete) {
+        onPaymentComplete(data.data || payload);
+      }
+    } catch {
+      // Offline fallback
+      setShowRefundModal(false);
+      if (onPaymentComplete) {
+        onPaymentComplete({
+          paymentId: 999,
+          bookingId: booking.bookingId,
+          paymentMethod: paymentTab,
+          amount: finalAmount,
+          paymentStatus: paymentTab === 'ONLINE_CARD' ? 'APPROVED' : 'PENDING'
+        });
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="w-full max-w-4xl mx-auto p-4 sm:p-6 space-y-6">
+      {/* Header */}
+      <div className="glass-panel p-6 rounded-2xl border border-white/10 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-cyan-500/20 text-cyan-400 border border-cyan-500/30">
+            CHECKOUT HUB
+          </span>
+          <h2 className="text-2xl sm:text-3xl font-bold text-white font-display mt-1">
+            SECURE CINEMA PAYMENT
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-400">
+            Booking #{booking.bookingId} • {booking.movieTitle} ({booking.seats.join(', ')})
+          </p>
+        </div>
+
+        <div className="text-right">
+          <p className="text-xs text-slate-400">Amount Due</p>
+          <p className="text-2xl sm:text-3xl font-mono font-bold text-cyan-400">
+            LKR {finalAmount.toLocaleString()}
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left Column: Payment Form Tabs */}
+        <div className="lg:col-span-7 space-y-6">
+          {/* Method Tabs */}
+          <div className="p-1 rounded-xl bg-slate-900/90 border border-white/10 flex gap-2">
+            <button
+              type="button"
+              onClick={() => setPaymentTab('ONLINE_CARD')}
+              className={`flex-1 py-3 text-xs sm:text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-2 ${
+                paymentTab === 'ONLINE_CARD'
+                  ? 'bg-gradient-to-r from-cyan-500 to-indigo-600 text-white shadow-lg glow-cyan'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <CreditCard className="w-4 h-4" />
+              Credit / Debit Card
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaymentTab('BANK_TRANSFER')}
+              className={`flex-1 py-3 text-xs sm:text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-2 ${
+                paymentTab === 'BANK_TRANSFER'
+                  ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-lg glow-indigo'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Building2 className="w-4 h-4" />
+              Bank Transfer / Slip
+            </button>
+          </div>
+
+          {/* TAB 1: ONLINE CARD FORM */}
+          {paymentTab === 'ONLINE_CARD' && (
+            <div className="glass-card p-6 rounded-2xl border border-white/10 space-y-4 animate-in fade-in">
+              {/* 3D Glass Interactive Card Preview */}
+              <div className="h-44 w-full rounded-2xl bg-gradient-to-tr from-indigo-900/80 via-slate-900 to-cyan-900/80 p-5 text-white border border-white/20 shadow-2xl relative flex flex-col justify-between overflow-hidden">
+                <div className="absolute -right-8 -bottom-8 w-32 h-32 bg-cyan-500/20 rounded-full blur-2xl pointer-events-none" />
+                <div className="flex justify-between items-center">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-6 rounded bg-amber-400/90 border border-amber-300/60" />
+                    <span className="text-[10px] font-mono tracking-widest text-slate-300">CINEVERSE PAY</span>
+                  </div>
+                  <CreditCard className="w-6 h-6 text-cyan-400" />
+                </div>
+                <div className="font-mono text-lg tracking-widest text-slate-100">
+                  {cardNumber || '•••• •••• •••• ••••'}
+                </div>
+                <div className="flex justify-between items-end text-xs">
+                  <div>
+                    <span className="text-[9px] uppercase text-slate-400 block">Card Holder</span>
+                    <span className="font-semibold tracking-wider">{cardHolder || 'FULL NAME'}</span>
+                  </div>
+                  <div>
+                    <span className="text-[9px] uppercase text-slate-400 block">Expires</span>
+                    <span className="font-mono font-semibold">{expiry || 'MM/YY'}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Card Inputs */}
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Card Number</label>
+                <input
+                  type="text"
+                  value={cardNumber}
+                  onChange={(e) => setCardNumber(e.target.value)}
+                  placeholder="4532 0000 0000 0000"
+                  className="w-full px-3.5 py-2.5 bg-slate-900/70 border border-white/10 rounded-xl text-sm text-white font-mono focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Cardholder Name</label>
+                  <input
+                    type="text"
+                    value={cardHolder}
+                    onChange={(e) => setCardHolder(e.target.value)}
+                    placeholder="JOHN DOE"
+                    className="w-full px-3.5 py-2.5 bg-slate-900/70 border border-white/10 rounded-xl text-sm text-white focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">Expires</label>
+                    <input
+                      type="text"
+                      value={expiry}
+                      onChange={(e) => setExpiry(e.target.value)}
+                      placeholder="12/28"
+                      className="w-full px-3 py-2.5 bg-slate-900/70 border border-white/10 rounded-xl text-sm text-white font-mono text-center focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">CVV</label>
+                    <input
+                      type="password"
+                      maxLength={4}
+                      value={cvv}
+                      onChange={(e) => setCvv(e.target.value)}
+                      placeholder="•••"
+                      className="w-full px-3 py-2.5 bg-slate-900/70 border border-white/10 rounded-xl text-sm text-white font-mono text-center focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: BANK TRANSFER & SLIP UPLOAD */}
+          {paymentTab === 'BANK_TRANSFER' && (
+            <div className="glass-card p-6 rounded-2xl border border-white/10 space-y-4 animate-in fade-in">
+              {/* Cinema Bank Account Box */}
+              <div className="p-4 rounded-xl bg-indigo-950/40 border border-indigo-500/30 text-xs space-y-1.5">
+                <p className="font-bold text-sm text-indigo-300">CineVerse Official Bank Details</p>
+                <div className="grid grid-cols-2 gap-2 text-slate-300 pt-1">
+                  <div><span className="text-slate-400">Bank:</span> Commercial Bank of Ceylon</div>
+                  <div><span className="text-slate-400">Branch:</span> Colombo City (044)</div>
+                  <div><span className="text-slate-400">Account:</span> <span className="font-mono text-cyan-300">800499123445</span></div>
+                  <div><span className="text-slate-400">SWIFT:</span> CCEYLKX</div>
+                </div>
+              </div>
+
+              {/* Drag and Drop Slip Upload */}
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-2">Upload Deposit Slip / Transfer Receipt</label>
+                <label className="border-2 border-dashed border-white/20 hover:border-cyan-400/60 rounded-2xl p-6 flex flex-col items-center justify-center cursor-pointer transition-all bg-slate-900/50 group">
+                  <UploadCloud className="w-10 h-10 text-slate-400 group-hover:text-cyan-400 transition-colors mb-2" />
+                  <span className="text-xs font-medium text-slate-300">
+                    {slipFile ? slipFile.name : 'Click or Drag & Drop Deposit Slip (.PNG, .JPEG, .PDF)'}
+                  </span>
+                  <span className="text-[10px] text-slate-500 mt-1">Verification takes ~15 minutes at counter queue</span>
+                  <input type="file" accept="image/*,application/pdf" onChange={handleSlipUpload} className="hidden" />
+                </label>
+              </div>
+
+              {slipPreview && (
+                <div className="p-3 rounded-xl bg-slate-900 border border-white/10 flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2 text-cyan-300">
+                    <FileText className="w-4 h-4" /> Slip Attached ({slipFile?.name})
+                  </div>
+                  <button type="button" onClick={() => { setSlipFile(null); setSlipPreview(null); }} className="text-red-400 hover:underline">
+                    Remove
+                  </button>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Bank Reference / Cheque No.</label>
+                <input
+                  type="text"
+                  value={txnRef}
+                  onChange={(e) => setTxnRef(e.target.value)}
+                  placeholder="e.g. COMB-REF-902184"
+                  className="w-full px-3.5 py-2.5 bg-slate-900/70 border border-white/10 rounded-xl text-sm text-white font-mono focus:outline-none focus:border-indigo-400"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right Column: Order Summary & Refund Trigger */}
+        <div className="lg:col-span-5 space-y-6">
+          <div className="glass-panel p-6 rounded-2xl border border-white/10 space-y-4">
+            <h3 className="text-lg font-bold text-white font-display border-b border-white/10 pb-3">
+              RESERVATION SUMMARY
+            </h3>
+
+            <div className="text-xs space-y-2 text-slate-300">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Movie Title</span>
+                <span className="font-semibold text-white">{booking.movieTitle}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Cinema & Hall</span>
+                <span>{booking.theatre} — {booking.hall}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Seats Reserved</span>
+                <span className="font-mono font-bold text-cyan-400">{booking.seats.join(', ')}</span>
+              </div>
+              <div className="flex justify-between pt-2 border-t border-white/10">
+                <span className="text-slate-400">Subtotal</span>
+                <span className="font-mono">LKR {booking.totalAmount.toLocaleString()}</span>
+              </div>
+              {appliedDiscount > 0 && (
+                <div className="flex justify-between text-emerald-400">
+                  <span>Promo Discount (20%)</span>
+                  <span className="font-mono">-LKR {appliedDiscount.toLocaleString()}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-sm font-bold text-white pt-2 border-t border-white/10">
+                <span>Final Total</span>
+                <span className="font-mono text-cyan-400">LKR {finalAmount.toLocaleString()}</span>
+              </div>
+            </div>
+
+            {/* Promo Code Box */}
+            <div className="pt-2">
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={promoCode}
+                  onChange={(e) => setPromoCode(e.target.value)}
+                  placeholder="Promo Code (WELCOME20)"
+                  className="flex-1 px-3 py-2 bg-slate-900/80 border border-white/10 rounded-xl text-xs text-white uppercase font-mono focus:outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="button"
+                  onClick={handleApplyPromo}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-cyan-300 border border-cyan-500/30"
+                >
+                  Apply
+                </button>
+              </div>
+              {promoMessage && (
+                <p className="text-[11px] mt-1.5 text-cyan-400 flex items-center gap-1">
+                  <Sparkles className="w-3 h-3" /> {promoMessage}
+                </p>
+              )}
+            </div>
+
+            {/* Refund Policy Alert Trigger */}
+            <div className="p-3 rounded-xl bg-slate-900/80 border border-white/10 text-[11px] text-slate-400 space-y-1">
+              <div className="flex items-center gap-1.5 text-cyan-400 font-semibold">
+                <Info className="w-3.5 h-3.5" /> Dynamic Refund Policy Active
+              </div>
+              <p>
+                Up to 90% refund if cancelled &gt;24h before showtime. 50% within 4–24h.
+              </p>
+            </div>
+
+            {/* Action Buttons */}
+            <button
+              type="button"
+              onClick={() => setShowRefundModal(true)}
+              className="w-full py-3.5 rounded-xl font-bold text-sm text-slate-950 bg-gradient-to-r from-cyan-400 to-cyan-300 hover:from-cyan-300 hover:to-cyan-200 transition-all glow-cyan flex items-center justify-center gap-2 shadow-xl"
+            >
+              Confirm & Pay LKR {finalAmount.toLocaleString()}
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* CANCELLATION & REFUND DISCLAIMER MODAL */}
+      {showRefundModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in">
+          <div className="w-full max-w-lg glass-panel p-6 sm:p-8 rounded-2xl border border-cyan-500/30 shadow-2xl relative space-y-5">
+            <div className="flex items-center gap-3 text-cyan-400">
+              <div className="w-10 h-10 rounded-xl bg-cyan-500/20 flex items-center justify-center border border-cyan-500/30">
+                <ShieldAlert className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-xl font-bold text-white font-display">CANCELLATION & REFUND AGREEMENT</h3>
+                <p className="text-xs text-slate-400">UC-05 Automated Proximity Cancellation Rules</p>
+              </div>
+            </div>
+
+            <div className="space-y-3 text-xs text-slate-300 p-4 rounded-xl bg-slate-900/80 border border-white/10">
+              <div className="flex justify-between items-center pb-2 border-b border-white/10">
+                <span>&gt; 24 Hours prior to showtime:</span>
+                <span className="font-bold text-emerald-400 font-mono">90% Refund (10% Fee)</span>
+              </div>
+              <div className="flex justify-between items-center pb-2 border-b border-white/10">
+                <span>4 to 24 Hours prior to showtime:</span>
+                <span className="font-bold text-amber-400 font-mono">50% Refund (50% Fee)</span>
+              </div>
+              <div className="flex justify-between items-center">
+                <span>&lt; 4 Hours prior to showtime:</span>
+                <span className="font-bold text-red-400 font-mono">0% Refund (Non-Refundable)</span>
+              </div>
+            </div>
+
+            <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={policyAccepted}
+                onChange={(e) => setPolicyAccepted(e.target.checked)}
+                className="mt-0.5 rounded border-slate-700 bg-slate-900 text-cyan-500 focus:ring-cyan-400"
+              />
+              <span>
+                I have read and agree to CineVerse's automated dynamic cancellation fees and showtime policies.
+              </span>
+            </label>
+
+            <div className="flex gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowRefundModal(false)}
+                className="flex-1 py-2.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 transition-colors"
+              >
+                Go Back
+              </button>
+              <button
+                type="button"
+                disabled={!policyAccepted || isSubmitting}
+                onClick={executePayment}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-cyan-400 to-cyan-300 hover:from-cyan-300 disabled:opacity-50 disabled:cursor-not-allowed transition-all glow-cyan flex items-center justify-center gap-2"
+              >
+                {isSubmitting ? 'Authorizing...' : 'Authorize Payment'}
+                <CheckCircle className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default CheckoutPayment;
+
